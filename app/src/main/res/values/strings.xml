@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">Vybes</string>
+    <string name="tagline">Your Life. Your Music. Your Vibe.</string>
+    <string name="vybes_music_name">VYBES MUSIC</string>
+    <string name="vybes_music_tagline">Every Beat Has a Story.</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_explore">Explore</string>
+    <string name="nav_create">Create</string>
+    <string name="nav_music">Music</string>
+    <string name="nav_profile">Profile</string>
+    <string name="sign_in_google">Continue with Google</string>
+    <string name="empty_feed_title">Your Vybes feed is ready</string>
+    <string name="empty_feed_subtitle">Create your first post, story, or VYBES MUSIC drop to light up the feed.</string>
+    <string name="admin_dashboard">Admin Dashboard</string>
+</resources>

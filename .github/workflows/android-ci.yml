@@ -1,0 +1,198 @@
+name: VYBES Android CI/CD, QA & Security
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      build_release:
+        description: "Build signed Release APK & AAB"
+        required: false
+        default: "false"
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  firestore-security-and-load:
+    name: Firestore Rules, Pen-Test & Load Benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (required by Firestore Emulator)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Firebase CLI & Rules Test SDK
+        run: |
+          npm install -g firebase-tools
+          npm install --no-save @firebase/rules-unit-testing
+
+      - name: Run Firestore Security Rules, Penetration & 120-Op Load Suite
+        run: |
+          firebase emulators:exec --only firestore --project demo-no-project \
+            'FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test --test-concurrency=1 firestore.test.js firestore-load-pentest.test.js'
+
+  android-qa-ui-and-build:
+    name: Compose UI CUJ, SAST, OWASP Pen-Test & Debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: wrapper
+
+      - name: Prepare debug keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Configure Firebase config secret (if provided)
+        env:
+          GOOGLE_SERVICES_JSON_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_SECRET" ] && [ ! -f app/google-services.json ]; then
+            printf '%s\n' "$GOOGLE_SERVICES_JSON_SECRET" > app/google-services.json
+          fi
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Run Robolectric Compose UI CUJ, SAST, OWASP Pen-Test, Music Engine & Debug Build
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --stacktrace
+
+      - name: Upload Unit & UI Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vybes-test-reports
+          path: app/build/reports/tests/testDebugUnitTest/
+          retention-days: 14
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: vybes-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+
+  mobsf-static-security-scan:
+    name: MobSF SAST Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install mobsfscan
+        run: pip install --no-cache-dir mobsfscan
+
+      - name: Run MobSF Static Analysis on Android Source & Manifest
+        run: mobsfscan app/src/main --json -o mobsfscan-report.json || true
+
+      - name: Upload MobSF Scan Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: vybes-mobsfscan-report
+          path: mobsfscan-report.json
+          retention-days: 14
+
+  release-build:
+    name: Signed Release APK & AAB
+    needs: [firestore-security-and-load, android-qa-ui-and-build, mobsf-static-security-scan]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.build_release == true)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: wrapper
+
+      - name: Decode release keystore & configure secrets
+        env:
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          GOOGLE_SERVICES_JSON_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -z "$UPLOAD_KEYSTORE_BASE64" ]; then
+            echo "::error::Missing UPLOAD_KEYSTORE_BASE64 secret for release signing."
+            exit 1
+          fi
+          printf '%s' "$UPLOAD_KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+          if [ -n "$GOOGLE_SERVICES_JSON_SECRET" ] && [ ! -f app/google-services.json ]; then
+            printf '%s\n' "$GOOGLE_SERVICES_JSON_SECRET" > app/google-services.json
+          fi
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Build Signed Release APK & Play Store AAB
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace
+
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vybes-release-builds
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/bundle/release/*.aab
+          retention-days: 30
+
+      - name: Publish GitHub Release (on version tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/bundle/release/*.aab
+          generate_release_notes: true

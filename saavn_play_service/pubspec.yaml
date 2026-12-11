@@ -1,0 +1,17 @@
+name: vybes_saavn_play_service
+description: Single Firebase-authenticated Dart HTTPS backend wrapping saavn_play 1.2.0 for VYBES Music.
+version: 2.0.0
+publish_to: none
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  pointycastle: ^4.0.0
+  saavn_play: 1.2.0
+  shelf: ^1.4.2
+  shelf_router: ^1.1.4
+
+dev_dependencies:
+  lints: ^4.0.0
+  test: ^1.25.0

@@ -1,0 +1,64 @@
+services:
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "no", "--maxmemory", "1gb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
+
+  livekit-sfu:
+    image: livekit/livekit-server:v1.8
+    command: --dev --bind 0.0.0.0
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?Set LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET:?Set LIVEKIT_API_SECRET}"
+      REDIS_ADDRESS: "redis:6379"
+    ports:
+      - "7880:7880"
+      - "7881:7881/tcp"
+      - "50000-50100:50000-50100/udp"
+    depends_on:
+      - redis
+    restart: unless-stopped
+
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    command:
+      - "-n"
+      - "--log-file=stdout"
+      - "--use-auth-secret"
+      - "--static-auth-secret=${VYBES_TURN_SHARED_SECRET:?Set VYBES_TURN_SHARED_SECRET}"
+      - "--realm=${VYBES_TURN_REALM:-turn.vybes.example}"
+      - "--min-port=49152"
+      - "--max-port=49252"
+      - "--fingerprint"
+      - "--no-multicast-peers"
+      - "--no-loopback-peers"
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      - "5349:5349/tcp"
+      - "49152-49252:49152-49252/udp"
+    restart: unless-stopped
+
+  vybes-calling-signaling:
+    image: node:20-alpine
+    working_dir: /app
+    volumes:
+      - ./:/app:ro
+    command: ["node", "server.mjs"]
+    environment:
+      PORT: "8089"
+      VYBES_REGION: "${VYBES_REGION:-us-east-1}"
+      REDIS_HOST: "redis"
+      REDIS_PORT: "6379"
+      VYBES_CALL_JWT_SECRET: "${VYBES_CALL_JWT_SECRET:?Set VYBES_CALL_JWT_SECRET}"
+      VYBES_TURN_SHARED_SECRET: "${VYBES_TURN_SHARED_SECRET:?Set VYBES_TURN_SHARED_SECRET}"
+      VYBES_TURN_URLS: "${VYBES_TURN_URLS:-turn:turn.vybes.example:3478?transport=udp,turns:turn.vybes.example:5349?transport=tcp}"
+      VYBES_LIVEKIT_WSS_URL: "${VYBES_LIVEKIT_WSS_URL:-wss://sfu.vybes.example}"
+    ports:
+      - "8089:8089"
+    depends_on:
+      - redis
+      - livekit-sfu
+      - coturn
+    restart: unless-stopped

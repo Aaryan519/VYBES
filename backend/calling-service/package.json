@@ -1,0 +1,14 @@
+{
+  "name": "vybes-calling-signaling-service",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Stateless horizontal-scaling WebSocket signaling, short-lived JWT room token issuer, and coturn TURN credential broker for VYBES Real-Time Calling.",
+  "scripts": {
+    "start": "node server.mjs",
+    "load-test": "node load-test/staged-load-test.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

@@ -1,0 +1,816 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public Vybes social profile with live Spotify listening state and counters (no PII).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of profile owner." },
+        "username": { "type": "string", "description": "Unique lowercase handle." },
+        "displayName": { "type": "string", "description": "User full name." },
+        "bio": { "type": "string", "description": "Profile bio." },
+        "website": { "type": "string", "description": "Profile website link." },
+        "avatarUrl": { "type": "string", "description": "Avatar image URL, preset URI, or compressed JPEG data URI." },
+        "coverUrl": { "type": "string", "description": "Cover image URL, preset URI, or compressed JPEG data URI." },
+        "verified": { "type": "boolean", "description": "Admin-managed verification badge." },
+        "accountPrivate": { "type": "boolean", "description": "Whether account is private." },
+        "suspended": { "type": "boolean", "description": "Admin-managed suspension status." },
+        "listeningVisibility": { "type": "string", "enum": ["PUBLIC", "FOLLOWERS", "PRIVATE"] },
+        "onlineVisible": { "type": "boolean", "description": "Whether online status is visible." },
+        "followersCount": { "type": "integer" },
+        "followingCount": { "type": "integer" },
+        "postsCount": { "type": "integer" },
+        "spotifyConnected": { "type": "boolean" },
+        "nowPlayingTitle": { "type": "string" },
+        "nowPlayingArtist": { "type": "string" },
+        "nowPlayingAlbumArt": { "type": "string" },
+        "nowPlayingSpotifyUrl": { "type": "string" },
+        "nowPlayingActive": { "type": "boolean" },
+        "favoriteGenres": { "type": "array", "description": "Up to 10 favorite music genres." },
+        "favoriteTracks": { "type": "array", "description": "Up to 10 favorite track summaries." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["userId", "username", "displayName", "verified", "accountPrivate", "suspended", "listeningVisibility", "onlineVisible", "followersCount", "followingCount", "postsCount", "spotifyConnected", "nowPlayingActive", "createdAt", "updatedAt"]
+    },
+    "UserPrivateSettings": {
+      "title": "UserPrivateSettings",
+      "description": "Strictly owner-only PII and privacy preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "dateOfBirth": { "type": "string" },
+        "blockedUids": { "type": "array" },
+        "restrictedUids": { "type": "array" },
+        "storyVisibility": { "type": "string", "enum": ["PUBLIC", "FOLLOWERS", "CLOSE_FRIENDS"] },
+        "notifyLikes": { "type": "boolean" },
+        "notifyComments": { "type": "boolean" },
+        "notifyFollows": { "type": "boolean" },
+        "notifyMessages": { "type": "boolean" },
+        "notifyCommunities": { "type": "boolean" },
+        "themeMode": { "type": "string", "enum": ["DARK", "LIGHT", "SYSTEM"] },
+        "language": { "type": "string" },
+        "onboardingCompleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "storyVisibility", "notifyLikes", "notifyComments", "notifyFollows", "notifyMessages", "notifyCommunities", "themeMode", "language", "onboardingCompleted", "createdAt", "updatedAt"]
+    },
+    "SavedPost": {
+      "title": "SavedPost",
+      "description": "Bookmarked post reference under user subcollection.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "postId": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "mediaUrl": { "type": "string" },
+        "caption": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "postId", "authorUsername", "createdAt"]
+    },
+    "LikedPost": {
+      "title": "LikedPost",
+      "description": "Liked post reference under user subcollection.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "postId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "postId", "createdAt"]
+    },
+    "Follow": {
+      "title": "Follow",
+      "description": "Follow edge under user subcollection.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "targetUserId": { "type": "string" },
+        "targetUsername": { "type": "string" },
+        "targetDisplayName": { "type": "string" },
+        "targetAvatarUrl": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "targetUserId", "targetUsername", "targetDisplayName", "createdAt"]
+    },
+    "Post": {
+      "title": "Post",
+      "description": "Social feed post, carousel, vertical reel, music card post, or playlist post.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "authorDisplayName": { "type": "string" },
+        "authorAvatarUrl": { "type": "string" },
+        "authorVerified": { "type": "boolean" },
+        "mediaType": { "type": "string", "enum": ["PHOTO", "CAROUSEL", "REEL", "MUSIC_POST", "PLAYLIST_POST"] },
+        "mediaUrl": { "type": "string" },
+        "mediaUrls": { "type": "array" },
+        "videoUrl": { "type": "string" },
+        "caption": { "type": "string" },
+        "hashtags": { "type": "array" },
+        "location": { "type": "string" },
+        "trackTitle": { "type": "string" },
+        "trackArtist": { "type": "string" },
+        "trackAlbumArt": { "type": "string" },
+        "trackSpotifyUrl": { "type": "string" },
+        "likesCount": { "type": "integer" },
+        "commentsCount": { "type": "integer" },
+        "sharesCount": { "type": "integer" },
+        "visibility": { "type": "string", "enum": ["PUBLIC", "FOLLOWERS"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "REMOVED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorUsername", "authorDisplayName", "authorVerified", "mediaType", "caption", "likesCount", "commentsCount", "sharesCount", "visibility", "status", "createdAt", "updatedAt"]
+    },
+    "Comment": {
+      "title": "Comment",
+      "description": "Comment on a post or reel.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string" },
+        "authorId": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "authorAvatarUrl": { "type": "string" },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "authorId", "authorUsername", "text", "createdAt"]
+    },
+    "Story": {
+      "title": "Story",
+      "description": "24-hour expiring story with music, stickers, viewer tracking, and reactions.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "authorAvatarUrl": { "type": "string" },
+        "mediaUrl": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["PHOTO", "VIDEO", "TEXT"] },
+        "overlayText": { "type": "string" },
+        "stickerTag": { "type": "string" },
+        "trackTitle": { "type": "string" },
+        "trackArtist": { "type": "string" },
+        "trackAlbumArt": { "type": "string" },
+        "trackSpotifyUrl": { "type": "string" },
+        "visibility": { "type": "string", "enum": ["PUBLIC", "FOLLOWERS", "CLOSE_FRIENDS"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "REMOVED"] },
+        "viewerUids": { "type": "array" },
+        "reactionsCount": { "type": "integer" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorUsername", "mediaType", "visibility", "status", "viewerUids", "reactionsCount", "expiresAt", "createdAt", "updatedAt"]
+    },
+    "Playlist": {
+      "title": "Playlist",
+      "description": "Shared Spotify or Vybes curated music playlist.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "ownerUsername": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "coverUrl": { "type": "string" },
+        "spotifyUrl": { "type": "string" },
+        "genre": { "type": "string" },
+        "collaborative": { "type": "boolean" },
+        "tracks": { "type": "array" },
+        "visibility": { "type": "string", "enum": ["PUBLIC", "FOLLOWERS"] },
+        "likesCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "ownerUsername", "title", "genre", "collaborative", "tracks", "visibility", "likesCount", "createdAt", "updatedAt"]
+    },
+    "Community": {
+      "title": "Community",
+      "description": "Music genre community with member tracking and discussions.",
+      "type": "object",
+      "properties": {
+        "creatorId": { "type": "string" },
+        "creatorUsername": { "type": "string" },
+        "name": { "type": "string" },
+        "genre": { "type": "string" },
+        "description": { "type": "string" },
+        "coverUrl": { "type": "string" },
+        "featuredPlaylistUrl": { "type": "string" },
+        "memberCount": { "type": "integer" },
+        "memberUids": { "type": "array" },
+        "status": { "type": "string", "enum": ["ACTIVE", "ARCHIVED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["creatorId", "creatorUsername", "name", "genre", "description", "memberCount", "memberUids", "status", "createdAt", "updatedAt"]
+    },
+    "CommunityDiscussion": {
+      "title": "CommunityDiscussion",
+      "description": "Discussion post or music recommendation inside a community.",
+      "type": "object",
+      "properties": {
+        "communityId": { "type": "string" },
+        "authorId": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "authorAvatarUrl": { "type": "string" },
+        "body": { "type": "string" },
+        "trackTitle": { "type": "string" },
+        "trackArtist": { "type": "string" },
+        "trackSpotifyUrl": { "type": "string" },
+        "likesCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["communityId", "authorId", "authorUsername", "body", "likesCount", "createdAt"]
+    },
+    "ListeningRoom": {
+      "title": "ListeningRoom",
+      "description": "Real-time Listen Together room with shared Spotify queue and participants.",
+      "type": "object",
+      "properties": {
+        "hostId": { "type": "string" },
+        "hostUsername": { "type": "string" },
+        "title": { "type": "string" },
+        "genre": { "type": "string" },
+        "currentTrackTitle": { "type": "string" },
+        "currentTrackArtist": { "type": "string" },
+        "currentTrackAlbumArt": { "type": "string" },
+        "currentTrackSpotifyUrl": { "type": "string" },
+        "queue": { "type": "array" },
+        "participantUids": { "type": "array" },
+        "participantNames": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hostId", "hostUsername", "title", "genre", "queue", "participantUids", "participantNames", "active", "createdAt", "updatedAt"]
+    },
+    "RoomMessage": {
+      "title": "RoomMessage",
+      "description": "Chat message inside a Listen Together room.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "senderUsername": { "type": "string" },
+        "text": { "type": "string" },
+        "trackTitle": { "type": "string" },
+        "trackArtist": { "type": "string" },
+        "trackSpotifyUrl": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "senderId", "senderUsername", "text", "createdAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "1-to-1 or group direct messaging thread.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "groupChat": { "type": "boolean" },
+        "participantUids": { "type": "array" },
+        "participantNames": { "type": "array" },
+        "lastMessageText": { "type": "string" },
+        "lastSenderId": { "type": "string" },
+        "typingUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "groupChat", "participantUids", "participantNames", "lastMessageText", "lastSenderId", "createdAt", "updatedAt"]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Message inside a conversation supporting text, media, voice tags, Spotify tracks, replies, reactions, read receipts.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "senderId": { "type": "string" },
+        "senderUsername": { "type": "string" },
+        "text": { "type": "string" },
+        "mediaUrl": { "type": "string" },
+        "voiceNoteSeconds": { "type": "integer" },
+        "trackTitle": { "type": "string" },
+        "trackArtist": { "type": "string" },
+        "trackAlbumArt": { "type": "string" },
+        "trackSpotifyUrl": { "type": "string" },
+        "replyToText": { "type": "string" },
+        "reaction": { "type": "string" },
+        "readByUids": { "type": "array" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "participantUids", "senderId", "senderUsername", "text", "readByUids", "deleted", "createdAt", "updatedAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "Real-time activity notification for a recipient user.",
+      "type": "object",
+      "properties": {
+        "recipientId": { "type": "string" },
+        "actorId": { "type": "string" },
+        "actorUsername": { "type": "string" },
+        "actorAvatarUrl": { "type": "string" },
+        "type": { "type": "string", "enum": ["FOLLOW", "LIKE", "COMMENT", "STORY_REPLY", "MESSAGE", "MUSIC_SHARE", "COMMUNITY", "PLAYLIST"] },
+        "message": { "type": "string" },
+        "targetId": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientId", "actorId", "actorUsername", "type", "message", "read", "createdAt"]
+    },
+    "ModerationReport": {
+      "title": "ModerationReport",
+      "description": "User or content moderation report reviewed in the Admin Dashboard.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string" },
+        "reporterUsername": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["POST", "REEL", "USER", "COMMUNITY"] },
+        "targetId": { "type": "string" },
+        "targetLabel": { "type": "string" },
+        "reason": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "RESOLVED", "DISMISSED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "reporterUsername", "targetType", "targetId", "targetLabel", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "InstagramConnection": {
+      "title": "InstagramConnection",
+      "description": "Official Meta Instagram Connect metadata (tokens stored strictly in device Android Keystore, never Firestore).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "sourcePlatform": { "type": "string" },
+        "instagramUserId": { "type": "string" },
+        "instagramUsername": { "type": "string" },
+        "displayName": { "type": "string" },
+        "profilePictureUrl": { "type": "string" },
+        "accountType": { "type": "string" },
+        "status": { "type": "string", "enum": ["CONNECTED", "EXPIRED", "REAUTH_REQUIRED", "DISCONNECTED"] },
+        "grantedScopes": { "type": "array", "items": { "type": "string" } },
+        "tokenVaultFingerprint": { "type": "string" },
+        "expiresAtEpochMs": { "type": "integer" }
+      },
+      "required": ["ownerId", "sourcePlatform", "status"]
+    },
+    "InstagramMigration": {
+      "title": "InstagramMigration",
+      "description": "Unified Instagram migration summary per VYBES user linking connected accounts and ZIP export runs.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "sourcePlatform": { "type": "string" },
+        "connectedInstagramUserId": { "type": "string" },
+        "connectedInstagramUsername": { "type": "string" },
+        "exportInstagramUsername": { "type": "string" },
+        "ownershipStatus": { "type": "string" },
+        "status": { "type": "string" },
+        "totalDetectedFiles": { "type": "integer" },
+        "postsImported": { "type": "integer" },
+        "reelsImported": { "type": "integer" },
+        "storiesImported": { "type": "integer" },
+        "followersImported": { "type": "integer" },
+        "followingImported": { "type": "integer" },
+        "conversationsImported": { "type": "integer" },
+        "messagesImported": { "type": "integer" },
+        "mediaImported": { "type": "integer" },
+        "failedImports": { "type": "integer" }
+      },
+      "required": ["ownerId", "sourcePlatform", "status"]
+    },
+    "MigrationJob": {
+      "title": "MigrationJob",
+      "description": "Single Instagram ZIP export import execution record with checkpoint and status tracking.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "sourcePlatform": { "type": "string" },
+        "archiveFileName": { "type": "string" },
+        "archiveSha256": { "type": "string" },
+        "targetVisibility": { "type": "string", "enum": ["PRIVATE", "FOLLOWERS", "PUBLIC"] },
+        "status": { "type": "string" }
+      },
+      "required": ["ownerId", "sourcePlatform", "targetVisibility", "status"]
+    },
+    "MigrationFile": {
+      "title": "MigrationFile",
+      "description": "Inspected file metadata and security scan status inside an uploaded Instagram ZIP export.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "migrationJobId": { "type": "string" },
+        "sourcePlatform": { "type": "string" },
+        "relativePath": { "type": "string" },
+        "scanStatus": { "type": "string" }
+      },
+      "required": ["ownerId", "migrationJobId", "sourcePlatform", "relativePath"]
+    },
+    "MigrationCategory": {
+      "title": "MigrationCategory",
+      "description": "Per-category detection and outcome counts for an Instagram migration job.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "migrationJobId": { "type": "string" },
+        "sourcePlatform": { "type": "string" },
+        "categoryCode": { "type": "string" },
+        "status": { "type": "string" }
+      },
+      "required": ["ownerId", "migrationJobId", "sourcePlatform", "categoryCode"]
+    },
+    "MigrationRecord": {
+      "title": "MigrationRecord",
+      "description": "Imported Instagram item provenance and deduplication record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "sourcePlatform": { "type": "string" },
+        "categoryCode": { "type": "string" },
+        "originalContentId": { "type": "string" },
+        "duplicateId": { "type": "string" },
+        "migrationJobId": { "type": "string" },
+        "importStatus": { "type": "string" }
+      },
+      "required": ["ownerId", "sourcePlatform", "categoryCode", "duplicateId", "migrationJobId"]
+    },
+    "MigrationError": {
+      "title": "MigrationError",
+      "description": "Failure or warning record encountered during Instagram ZIP analysis or import.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "migrationJobId": { "type": "string" },
+        "sourcePlatform": { "type": "string" },
+        "errorCode": { "type": "string" },
+        "message": { "type": "string" }
+      },
+      "required": ["ownerId", "migrationJobId", "sourcePlatform", "errorCode", "message"]
+    },
+    "ImportedMedia": {
+      "title": "ImportedMedia",
+      "description": "Catalog of imported Instagram photos, videos, profile images, and message attachments.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "sourcePlatform": { "type": "string" },
+        "migrationJobId": { "type": "string" },
+        "duplicateId": { "type": "string" },
+        "mediaType": { "type": "string" }
+      },
+      "required": ["ownerId", "sourcePlatform", "migrationJobId", "duplicateId"]
+    },
+    "ImportedConversation": {
+      "title": "ImportedConversation",
+      "description": "Strictly owner-only private read-only archive of historical Instagram 1:1 and group conversations.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "sourcePlatform": { "type": "string" },
+        "migrationJobId": { "type": "string" },
+        "duplicateId": { "type": "string" },
+        "title": { "type": "string" },
+        "groupChat": { "type": "boolean" },
+        "readOnlyArchive": { "type": "boolean" }
+      },
+      "required": ["ownerId", "sourcePlatform", "migrationJobId", "duplicateId", "readOnlyArchive"]
+    },
+    "MigrationAuditLog": {
+      "title": "MigrationAuditLog",
+      "description": "Append-only security and compliance audit trail for Instagram Connect, ZIP scans, imports, and deletions.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "sourcePlatform": { "type": "string" },
+        "action": { "type": "string" },
+        "outcome": { "type": "string" }
+      },
+      "required": ["ownerId", "sourcePlatform", "action", "outcome"]
+    },
+    "UserMusicPreferences": {
+      "title": "UserMusicPreferences",
+      "description": "Owner-only listener preferences for lyrics language, side-by-side translation, Romanized lyrics, audio quality, gapless playback, and personalization.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "preferredLyricsLanguage": { "type": "string" },
+        "showSideBySideTranslation": { "type": "boolean" },
+        "showRomanizedLyrics": { "type": "boolean" },
+        "preferredAudioQuality": { "type": "string" },
+        "gaplessPlayback": { "type": "boolean" },
+        "personalizedRecommendations": { "type": "boolean" },
+        "preferredLanguages": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["userId"]
+    },
+    "FollowedPlaylist": {
+      "title": "FollowedPlaylist",
+      "description": "Owner-only bookmark of a followed public VYBES MUSIC playlist.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "playlistId": { "type": "string" },
+        "title": { "type": "string" },
+        "creatorUsername": { "type": "string" },
+        "coverUrl": { "type": "string" },
+        "genre": { "type": "string" }
+      },
+      "required": ["userId", "playlistId", "title"]
+    },
+    "OfflineMusicEntry": {
+      "title": "OfflineMusicEntry",
+      "description": "Owner-only record of a rights-verified, download-authorized track cached for offline playback.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "trackId": { "type": "string" },
+        "title": { "type": "string" },
+        "artistName": { "type": "string" },
+        "qualityTier": { "type": "string" },
+        "licenseType": { "type": "string" },
+        "rightsVerified": { "type": "boolean" },
+        "downloadAllowed": { "type": "boolean" }
+      },
+      "required": ["userId", "trackId", "title", "artistName", "rightsVerified", "downloadAllowed"]
+    },
+    "CallRoom": {
+      "title": "CallRoom",
+      "description": "Participant-isolated 1:1 or group WebRTC/SFU call room with host controls and screen-share state.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string" },
+        "roomTitle": { "type": "string" },
+        "mode": { "type": "string", "enum": ["ONE_TO_ONE", "GROUP"] },
+        "callType": { "type": "string", "enum": ["VOICE", "VIDEO"] },
+        "transportMode": { "type": "string", "enum": ["WEBRTC_P2P", "LIVEKIT_SFU"] },
+        "hostId": { "type": "string" },
+        "hostUsername": { "type": "string" },
+        "participantUids": { "type": "array", "items": { "type": "string" } },
+        "participantNames": { "type": "array", "items": { "type": "string" } },
+        "activeParticipantUids": { "type": "array", "items": { "type": "string" } },
+        "mutedParticipantUids": { "type": "array", "items": { "type": "string" } },
+        "screenSharingUid": { "type": "string" },
+        "sfuRegion": { "type": "string" },
+        "roomLocked": { "type": "boolean" },
+        "maxParticipants": { "type": "integer" },
+        "status": { "type": "string", "enum": ["RINGING", "ACTIVE", "ENDED", "DECLINED", "MISSED"] },
+        "durationSeconds": { "type": "integer" }
+      },
+      "required": ["roomTitle", "mode", "callType", "transportMode", "hostId", "hostUsername", "participantUids", "participantNames", "roomLocked", "maxParticipants", "status", "durationSeconds"]
+    },
+    "CallSignal": {
+      "title": "CallSignal",
+      "description": "WebRTC SDP Offer/Answer, ICE candidate, and room control signal.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "targetUid": { "type": "string" },
+        "participantUids": { "type": "array", "items": { "type": "string" } },
+        "signalType": { "type": "string" },
+        "payload": { "type": "string" }
+      },
+      "required": ["roomId", "senderId", "targetUid", "participantUids", "signalType", "payload"]
+    },
+    "CallHistoryEntry": {
+      "title": "CallHistoryEntry",
+      "description": "Owner-only calling history log entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "roomId": { "type": "string" },
+        "mode": { "type": "string" },
+        "callType": { "type": "string" },
+        "direction": { "type": "string" },
+        "outcome": { "type": "string" },
+        "peerName": { "type": "string" },
+        "durationSeconds": { "type": "integer" }
+      },
+      "required": ["userId", "roomId", "mode", "callType", "direction", "outcome", "peerName", "durationSeconds"]
+    },
+    "CallPrivacySettings": {
+      "title": "CallPrivacySettings",
+      "description": "Owner-only calling privacy and anti-spam settings.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "allowCallsFrom": { "type": "string" },
+        "silenceUnknownCallers": { "type": "boolean" },
+        "relayCallsThroughTurn": { "type": "boolean" },
+        "allowGroupInvites": { "type": "boolean" },
+        "spamProtectionEnabled": { "type": "boolean" }
+      },
+      "required": ["userId", "allowCallsFrom", "silenceUnknownCallers", "relayCallsThroughTurn", "allowGroupInvites", "spamProtectionEnabled"]
+    },
+    "CallTelemetryEvent": {
+      "title": "CallTelemetryEvent",
+      "description": "Admin-only real-time calling health, latency, TURN fallback, and QoS telemetry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "roomId": { "type": "string" },
+        "region": { "type": "string" },
+        "eventType": { "type": "string" },
+        "setupLatencyMs": { "type": "integer" },
+        "rttMs": { "type": "integer" },
+        "jitterMs": { "type": "integer" },
+        "packetLossPct": { "type": "integer" },
+        "usedTurnRelay": { "type": "boolean" }
+      },
+      "required": ["userId", "roomId", "region", "eventType", "setupLatencyMs", "rttMs", "jitterMs", "packetLossPct", "usedTurnRelay"]
+    },
+    "CallAbuseReport": {
+      "title": "CallAbuseReport",
+      "description": "User-submitted call spam or abuse report moderated by admins.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string" },
+        "roomId": { "type": "string" },
+        "reportedUid": { "type": "string" },
+        "category": { "type": "string" },
+        "details": { "type": "string" },
+        "status": { "type": "string" }
+      },
+      "required": ["reporterId", "roomId", "reportedUid", "category", "details", "status"]
+    }
+  },
+  "firestore": {
+    "/profiles/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public social profiles and Spotify Now Playing state."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateSettings" },
+      "description": "Owner-only PII and privacy settings."
+    },
+    "/users/{userId}/saved_posts/{postId}": {
+      "schema": { "$ref": "#/entities/SavedPost" },
+      "description": "User bookmarked posts."
+    },
+    "/users/{userId}/liked_posts/{postId}": {
+      "schema": { "$ref": "#/entities/LikedPost" },
+      "description": "User liked posts index."
+    },
+    "/users/{userId}/follows/{targetUserId}": {
+      "schema": { "$ref": "#/entities/Follow" },
+      "description": "Following edges owned by userId."
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/Post" },
+      "description": "Feed posts, carousels, vertical reels, and music/playlist posts."
+    },
+    "/posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/Comment" },
+      "description": "Comments on posts and reels."
+    },
+    "/stories/{storyId}": {
+      "schema": { "$ref": "#/entities/Story" },
+      "description": "24-hour expiring stories."
+    },
+    "/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/Playlist" },
+      "description": "Shared Spotify and curated Vybes playlists."
+    },
+    "/communities/{communityId}": {
+      "schema": { "$ref": "#/entities/Community" },
+      "description": "Music communities."
+    },
+    "/communities/{communityId}/discussions/{discussionId}": {
+      "schema": { "$ref": "#/entities/CommunityDiscussion" },
+      "description": "Discussions and music recommendations in a community."
+    },
+    "/listening_rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/ListeningRoom" },
+      "description": "Live Listen Together rooms."
+    },
+    "/listening_rooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/RoomMessage" },
+      "description": "Real-time chat messages in a Listen Together room."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Direct messaging 1-to-1 and group conversations."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Real-time messages inside a conversation."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "Real-time activity notifications."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ModerationReport" },
+      "description": "Reported accounts and content for admin moderation."
+    },
+    "/users/{userId}/instagram_connections/{connectionId}": {
+      "schema": { "$ref": "#/entities/InstagramConnection" },
+      "description": "Owner-only Meta Instagram Connect status and non-secret profile metadata."
+    },
+    "/users/{userId}/instagram_migrations/{migrationId}": {
+      "schema": { "$ref": "#/entities/InstagramMigration" },
+      "description": "Owner-only unified Instagram migration dashboard summary."
+    },
+    "/users/{userId}/migration_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/MigrationJob" },
+      "description": "Owner-only Instagram ZIP migration jobs and checkpoints."
+    },
+    "/users/{userId}/migration_files/{fileId}": {
+      "schema": { "$ref": "#/entities/MigrationFile" },
+      "description": "Owner-only inspected ZIP file security records."
+    },
+    "/users/{userId}/migration_categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/MigrationCategory" },
+      "description": "Owner-only category-level migration outcomes."
+    },
+    "/users/{userId}/migration_records/{recordId}": {
+      "schema": { "$ref": "#/entities/MigrationRecord" },
+      "description": "Owner-only provenance and deduplication records across all 18 categories."
+    },
+    "/users/{userId}/migration_errors/{errorId}": {
+      "schema": { "$ref": "#/entities/MigrationError" },
+      "description": "Owner-only migration errors and warnings."
+    },
+    "/users/{userId}/imported_media/{mediaId}": {
+      "schema": { "$ref": "#/entities/ImportedMedia" },
+      "description": "Owner-only imported media inventory."
+    },
+    "/users/{userId}/imported_conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/ImportedConversation" },
+      "description": "Owner-only private read-only historical DM and group chat archive."
+    },
+    "/users/{userId}/migration_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/MigrationAuditLog" },
+      "description": "Owner-only security audit trail for Instagram integration operations."
+    },
+    "/users/{userId}/music_preferences/{docId}": {
+      "schema": { "$ref": "#/entities/UserMusicPreferences" },
+      "description": "Owner-only VYBES MUSIC listener preferences for lyrics, quality, and recommendations."
+    },
+    "/users/{userId}/followed_playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/FollowedPlaylist" },
+      "description": "Owner-only followed public playlists."
+    },
+    "/users/{userId}/offline_music/{trackId}": {
+      "schema": { "$ref": "#/entities/OfflineMusicEntry" },
+      "description": "Owner-only rights-verified offline music cache entries."
+    },
+    "/call_rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/CallRoom" },
+      "description": "Participant-isolated 1:1 and group WebRTC/SFU call rooms."
+    },
+    "/call_rooms/{roomId}/signals/{signalId}": {
+      "schema": { "$ref": "#/entities/CallSignal" },
+      "description": "Participant-isolated WebRTC SDP/ICE and control signals."
+    },
+    "/users/{userId}/call_history/{entryId}": {
+      "schema": { "$ref": "#/entities/CallHistoryEntry" },
+      "description": "Owner-only call history records."
+    },
+    "/users/{userId}/call_privacy/{docId}": {
+      "schema": { "$ref": "#/entities/CallPrivacySettings" },
+      "description": "Owner-only call privacy and spam protection preferences."
+    },
+    "/call_telemetry/{eventId}": {
+      "schema": { "$ref": "#/entities/CallTelemetryEvent" },
+      "description": "Admin-readable calling performance, QoS, and regional media/TURN telemetry."
+    },
+    "/call_abuse_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/CallAbuseReport" },
+      "description": "Calling spam and abuse reports reviewed by administrators."
+    },
+    "/music_genres/{genreId}": {
+      "schema": { "type": "object" },
+      "description": "Admin-managed VYBES MUSIC genre catalogue."
+    },
+    "/playlists/{playlistId}/playlist_tracks/{itemId}": {
+      "schema": { "type": "object" },
+      "description": "Role-controlled tracks belonging to a personal or collaborative playlist."
+    },
+    "/users/{userId}/music_queue/{docId}": {
+      "schema": { "type": "object" },
+      "description": "Owner-only synced playback queue and continuation state."
+    },
+    "/users/{userId}/music_recommendations/{recId}": {
+      "schema": { "type": "object" },
+      "description": "Owner-only zero-cost AI music recommendation bundles."
+    },
+    "/music_activity/{activityId}": {
+      "schema": { "type": "object" },
+      "description": "Privacy-controlled social listening activity (PUBLIC, FOLLOWERS, SELECTED_FRIENDS, PRIVATE)."
+    },
+    "/audio_processing_jobs/{jobId}": {
+      "schema": { "type": "object" },
+      "description": "Admin-only audio format validation, bitrate variant, and HLS packaging job queue."
+    },
+    "/music_audit_logs/{logId}": {
+      "schema": { "type": "object" },
+      "description": "Immutable admin-only audit trail for music uploads, publishing, lyrics, and licensing actions."
+    }
+  }
+}

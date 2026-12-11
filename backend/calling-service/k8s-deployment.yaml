@@ -1,0 +1,122 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vybes-calling-signaling
+  namespace: vybes-calling
+  labels:
+    app: vybes-calling-signaling
+spec:
+  replicas: 6
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 2
+  selector:
+    matchLabels:
+      app: vybes-calling-signaling
+  template:
+    metadata:
+      labels:
+        app: vybes-calling-signaling
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: signaling
+          image: ghcr.io/vybes/calling-signaling:1.0.0
+          ports:
+            - containerPort: 8089
+              name: http-ws
+          env:
+            - name: PORT
+              value: "8089"
+            - name: VYBES_REGION
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['topology.kubernetes.io/region']
+            - name: REDIS_HOST
+              value: "vybes-redis-cluster.vybes-calling.svc.cluster.local"
+            - name: VYBES_CALL_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: vybes-calling-secrets
+                  key: jwt-secret
+            - name: VYBES_TURN_SHARED_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: vybes-calling-secrets
+                  key: turn-shared-secret
+            - name: VYBES_TURN_URLS
+              valueFrom:
+                configMapKeyRef:
+                  name: vybes-calling-config
+                  key: turn-urls
+            - name: VYBES_LIVEKIT_WSS_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: vybes-calling-config
+                  key: livekit-wss-url
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "512Mi"
+            limits:
+              cpu: "2000m"
+              memory: "2Gi"
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8089
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8089
+            initialDelaySeconds: 10
+            periodSeconds: 10
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: vybes-calling-signaling-hpa
+  namespace: vybes-calling
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: vybes-calling-signaling
+  minReplicas: 6
+  maxReplicas: 120
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 65
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: vybes-calling-signaling-pdb
+  namespace: vybes-calling
+spec:
+  minAvailable: "80%"
+  selector:
+    matchLabels:
+      app: vybes-calling-signaling
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vybes-calling-signaling
+  namespace: vybes-calling
+spec:
+  type: ClusterIP
+  selector:
+    app: vybes-calling-signaling
+  ports:
+    - name: http-ws
+      port: 80
+      targetPort: 8089

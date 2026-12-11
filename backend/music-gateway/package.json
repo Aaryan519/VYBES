@@ -1,0 +1,14 @@
+{
+  "name": "vybes-music-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Authenticated VYBES Backend Music Gateway: verifies VYBES Firebase Auth ID tokens and securely proxies authorized music catalog requests to the isolated saavn_play 1.2.0 Dart microservice.",
+  "type": "module",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test server.test.mjs"
+  }
+}

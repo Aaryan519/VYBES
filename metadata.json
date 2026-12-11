@@ -1,0 +1,6 @@
+{
+  "name": "Vybes",
+  "description": "Social networking and music discovery Android app with real-time feeds, 24-hour stories, vertical reels, Spotify OAuth integration, listening rooms, communities, messaging, and admin moderation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
