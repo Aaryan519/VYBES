@@ -3,6 +3,7 @@ package com.example.music.lyrics
 import android.content.Context
 import com.example.data.model.TrackLyricsDocument
 import com.example.data.model.VybesTrack
+import com.example.music.provider.GeniusSongInsights
 import com.example.music.provider.ProviderLyricsPayload
 import com.example.music.provider.SafeProviderHttp
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +46,8 @@ data class ResolvedMusicLyrics(
     val isInstrumental: Boolean = false,
     val attribution: String = "",
     val copyright: String = "",
-    val error: String? = null
+    val error: String? = null,
+    val geniusInsights: GeniusSongInsights? = null
 ) {
     val hasSyncedLyrics: Boolean get() = syncedLines.isNotEmpty()
     val hasPlainLyrics: Boolean get() = plainText.isNotBlank()

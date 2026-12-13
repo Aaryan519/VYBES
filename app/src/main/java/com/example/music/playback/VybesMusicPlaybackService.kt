@@ -77,44 +77,7 @@ class VybesMusicPlaybackService : MediaSessionService() {
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
-        val config = DEFAULT_CONFIG
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-            .build()
-
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(config.userAgent)
-            .setAllowCrossProtocolRedirects(config.allowCrossProtocolRedirects)
-            .setConnectTimeoutMs(config.connectTimeoutMs)
-            .setReadTimeoutMs(config.readTimeoutMs)
-            .setDefaultRequestProperties(mapOf("Accept" to "audio/*, application/vnd.apple.mpegurl, */*"))
-
-        val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
-        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                config.minBufferMs,
-                config.maxBufferMs,
-                config.bufferForPlaybackMs,
-                config.bufferForPlaybackAfterRebufferMs
-            )
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
-
-        val wakeMode = if (ContextCompat.checkSelfPermission(this, Manifest.permission.WAKE_LOCK) == PackageManager.PERMISSION_GRANTED) {
-            C.WAKE_MODE_NETWORK
-        } else {
-            C.WAKE_MODE_NONE
-        }
-
-        val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(mediaSourceFactory)
-            .setLoadControl(loadControl)
-            .setWakeMode(wakeMode)
-            .setAudioAttributes(audioAttributes, true)
-            .setHandleAudioBecomingNoisy(true)
-            .build()
+        val player = buildConfiguredExoPlayer(this)
 
         player.addListener(object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -131,11 +94,7 @@ class VybesMusicPlaybackService : MediaSessionService() {
                 controller: MediaSession.ControllerInfo,
                 mediaItems: MutableList<MediaItem>
             ): ListenableFuture<MutableList<MediaItem>> {
-                val allowed = mediaItems.filter { item ->
-                    val uri = item.localConfiguration?.uri
-                    uri != null && isPermittedPlaybackUri(appCtx, uri)
-                }.toMutableList()
-                return Futures.immediateFuture(allowed)
+                return Futures.immediateFuture(resolvePermittedMediaItems(appCtx, mediaItems))
             }
         }
 
@@ -187,7 +146,79 @@ class VybesMusicPlaybackService : MediaSessionService() {
 
     companion object {
         private const val TAG = "VybesMusicService"
+        const val EXTRA_IS_HLS = "vybes_is_hls"
         val DEFAULT_CONFIG = MusicPlaybackConfig()
+
+        @OptIn(UnstableApi::class)
+        internal fun buildConfiguredExoPlayer(context: Context): ExoPlayer {
+            val config = DEFAULT_CONFIG
+            val audioAttributes = AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .build()
+
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setUserAgent(config.userAgent)
+                .setAllowCrossProtocolRedirects(config.allowCrossProtocolRedirects)
+                .setConnectTimeoutMs(config.connectTimeoutMs)
+                .setReadTimeoutMs(config.readTimeoutMs)
+                .setDefaultRequestProperties(mapOf("Accept" to "audio/*, application/vnd.apple.mpegurl, */*"))
+
+            val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+            val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    config.minBufferMs,
+                    config.maxBufferMs,
+                    config.bufferForPlaybackMs,
+                    config.bufferForPlaybackAfterRebufferMs
+                )
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+
+            val wakeMode = if (ContextCompat.checkSelfPermission(context, Manifest.permission.WAKE_LOCK) == PackageManager.PERMISSION_GRANTED) {
+                C.WAKE_MODE_NETWORK
+            } else {
+                C.WAKE_MODE_NONE
+            }
+
+            return ExoPlayer.Builder(context)
+                .setMediaSourceFactory(mediaSourceFactory)
+                .setLoadControl(loadControl)
+                .setWakeMode(wakeMode)
+                .setAudioAttributes(audioAttributes, true)
+                .setHandleAudioBecomingNoisy(true)
+                .build()
+        }
+
+        /**
+         * Media3 strips `MediaItem.localConfiguration` across MediaController -> MediaSession IPC.
+         * Restores the URI from `requestMetadata.mediaUri`, enforces [isPermittedPlaybackUri], and
+         * rebuilds the MediaItem with `setUri(uri)` so ExoPlayer receives a playable localConfiguration.
+         */
+        internal fun resolvePermittedMediaItems(
+            context: Context,
+            mediaItems: List<MediaItem>
+        ): MutableList<MediaItem> {
+            val allowed = mutableListOf<MediaItem>()
+            for (item in mediaItems) {
+                val uri = item.localConfiguration?.uri ?: item.requestMetadata.mediaUri ?: continue
+                if (!isPermittedPlaybackUri(context, uri)) {
+                    Log.w(TAG, "Blocked unpermitted playback URI scheme=${uri.scheme}")
+                    continue
+                }
+                val isHls = item.requestMetadata.extras?.getBoolean(EXTRA_IS_HLS, false) == true ||
+                    uri.toString().contains(".m3u8", ignoreCase = true)
+                val rebuilt = item.buildUpon()
+                    .setUri(uri)
+                    .apply {
+                        if (isHls) setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+                    }
+                    .build()
+                allowed.add(rebuilt)
+            }
+            return allowed
+        }
 
         fun isPermittedPlaybackUri(context: Context, uri: Uri): Boolean {
             val scheme = uri.scheme?.lowercase() ?: return false

@@ -49,7 +49,22 @@ object AuthorizedStudioAudioGenerator {
         "vybes_orig_09" to CompositionSpec("vybes_orig_09", 92.0, listOf(116.54, 138.59, 155.56, 103.83), listOf(1.5, 2.0, 2.5, 3.0), 264, false, 0.35), // 4:24
         "vybes_orig_10" to CompositionSpec("vybes_orig_10", 132.0, listOf(110.0, 123.47, 146.83, 98.0), listOf(2.0, 2.5, 3.0, 4.0), 226, true, 0.72), // 3:46
         "vybes_orig_11" to CompositionSpec("vybes_orig_11", 100.0, listOf(138.59, 164.81, 146.83, 123.47), listOf(2.0, 2.25, 3.0, 3.375), 255, true, 0.48), // 4:15
-        "vybes_orig_12" to CompositionSpec("vybes_orig_12", 88.0, listOf(110.0, 130.81, 164.81, 146.83), listOf(1.5, 2.0, 2.5, 3.0), 192, false, 0.30) // 3:12
+        "vybes_orig_12" to CompositionSpec("vybes_orig_12", 88.0, listOf(110.0, 130.81, 164.81, 146.83), listOf(1.5, 2.0, 2.5, 3.0), 192, false, 0.30), // 3:12
+        "vybes_orig_in_01" to CompositionSpec("vybes_orig_in_01", 108.0, listOf(146.83, 164.81, 130.81, 110.0), listOf(2.0, 2.5, 3.0, 3.5), 204, true, 0.62), // Punjabi
+        "vybes_orig_in_02" to CompositionSpec("vybes_orig_in_02", 96.0, listOf(130.81, 146.83, 164.81, 196.0), listOf(2.0, 2.25, 2.75, 3.0), 222, true, 0.42), // Tamil
+        "vybes_orig_in_03" to CompositionSpec("vybes_orig_in_03", 114.0, listOf(123.47, 146.83, 164.81, 185.0), listOf(2.0, 2.5, 3.0, 3.75), 216, true, 0.56), // Telugu
+        "vybes_orig_in_04" to CompositionSpec("vybes_orig_in_04", 82.0, listOf(130.81, 164.81, 146.83, 110.0), listOf(1.5, 2.0, 2.5, 3.0), 234, false, 0.28), // Malayalam
+        "vybes_orig_in_05" to CompositionSpec("vybes_orig_in_05", 98.0, listOf(110.0, 130.81, 146.83, 164.81), listOf(2.0, 2.25, 3.0, 3.5), 208, true, 0.44), // Kannada
+        "vybes_orig_in_06" to CompositionSpec("vybes_orig_in_06", 86.0, listOf(138.59, 155.56, 185.0, 146.83), listOf(1.5, 2.0, 2.5, 3.0), 228, false, 0.34), // Bengali
+        "vybes_orig_in_07" to CompositionSpec("vybes_orig_in_07", 104.0, listOf(146.83, 185.0, 164.81, 130.81), listOf(2.0, 2.5, 3.0, 3.5), 212, true, 0.50), // Marathi
+        "vybes_orig_in_08" to CompositionSpec("vybes_orig_in_08", 122.0, listOf(130.81, 164.81, 196.0, 146.83), listOf(2.0, 2.5, 3.0, 4.0), 198, true, 0.64), // Gujarati Garba
+        "vybes_orig_in_09" to CompositionSpec("vybes_orig_in_09", 118.0, listOf(110.0, 146.83, 164.81, 130.81), listOf(2.0, 2.5, 3.0, 3.75), 196, true, 0.60), // Bhojpuri
+        "vybes_orig_in_10" to CompositionSpec("vybes_orig_in_10", 126.0, listOf(98.0, 110.0, 130.81, 92.50), listOf(2.0, 2.4, 3.0, 3.6), 190, true, 0.68), // Haryanvi
+        "vybes_orig_in_11" to CompositionSpec("vybes_orig_in_11", 90.0, listOf(130.81, 146.83, 196.0, 164.81), listOf(1.5, 2.0, 2.5, 3.0), 214, false, 0.36), // Odia
+        "vybes_orig_in_12" to CompositionSpec("vybes_orig_in_12", 112.0, listOf(146.83, 164.81, 196.0, 130.81), listOf(2.0, 2.25, 3.0, 3.5), 206, true, 0.52), // Assamese Bihu
+        "vybes_orig_in_13" to CompositionSpec("vybes_orig_in_13", 94.0, listOf(123.47, 138.59, 164.81, 110.0), listOf(1.5, 2.0, 2.66, 3.0), 224, true, 0.40), // Rajasthani
+        "vybes_orig_in_14" to CompositionSpec("vybes_orig_in_14", 78.0, listOf(116.54, 138.59, 155.56, 130.81), listOf(1.5, 2.0, 2.5, 3.0), 246, false, 0.32), // Urdu & Sufi
+        "vybes_orig_in_15" to CompositionSpec("vybes_orig_in_15", 70.0, listOf(130.81, 146.83, 185.0, 196.0), listOf(1.5, 2.0, 2.82, 3.0), 258, false, 0.24) // Raag Yaman Devotional
     )
 
     fun durationSecondsForTrack(trackId: String): Int =

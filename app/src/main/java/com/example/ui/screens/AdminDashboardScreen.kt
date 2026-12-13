@@ -84,6 +84,7 @@ import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.data.model.VybesPost
 import com.example.data.model.VybesTrack
+import com.example.music.ui.AdminWorldwideUploadSection
 import com.example.ui.components.GradientAvatar
 import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.VybesEmptyState
@@ -131,6 +132,10 @@ fun AdminDashboardScreen(
     val communitiesState by viewModel.communitiesState.collectAsStateWithLifecycle()
     val adminCallMetrics by viewModel.adminCallMetrics.collectAsStateWithLifecycle()
     val adminCallAbuseReports by viewModel.adminCallAbuseReports.collectAsStateWithLifecycle()
+    val userMusicRole by viewModel.userMusicRole.collectAsStateWithLifecycle()
+    val bulkUploadProgress by viewModel.bulkUploadProgress.collectAsStateWithLifecycle()
+    val canUploadWorldwideMusic = isAppOwner || userMusicRole.uppercase() in setOf("OWNER", "ADMIN", "MUSIC_ADMIN")
+    val canDeleteWorldwideMusic = isAppOwner || userMusicRole.uppercase() in setOf("OWNER", "ADMIN")
 
     val stories = (storiesState as? UiState.Success)?.data ?: emptyList()
     val communities = (communitiesState as? UiState.Success)?.data ?: emptyList()
@@ -143,6 +148,7 @@ fun AdminDashboardScreen(
     val teamMemberIds = remember(teamMembers) { teamMembers.map { it.userId }.toSet() }
 
     var selectedTab by remember { mutableIntStateOf(0) }
+    var openUploadInBulkMode by remember { mutableStateOf(false) }
     var userSearch by remember { mutableStateOf("") }
     var showAddTeamDialog by remember { mutableStateOf(false) }
 
@@ -158,6 +164,7 @@ fun AdminDashboardScreen(
 
     val tabs = listOf(
         "Control",
+        "Upload Songs",
         "Music (${pendingTracksCount + openClaimsCount})",
         "Global Catalogue (${distributionPartners.count { it.active }})",
         "Team (${teamMembers.size + 1})",
@@ -330,7 +337,7 @@ fun AdminDashboardScreen(
                     }
                 }
 
-                if (selectedTab == 7) {
+                if (selectedTab == 8) {
                     AdminCallingMonitorSection(
                         metrics = adminCallMetrics,
                         abuseReports = adminCallAbuseReports,
@@ -363,7 +370,77 @@ fun AdminDashboardScreen(
                                     ) {
                                         AdminKpiCard("Posts", adminAllPosts.size.toString(), NeonPurple, Modifier.weight(1f))
                                         AdminKpiCard("Reels", reelsCount.toString(), ElectricGreen, Modifier.weight(1f))
-                                        AdminKpiCard("Stories", stories.size.toString(), MaterialTheme.colorScheme.secondary, Modifier.weight(1f))
+                                        AdminKpiCard("Tracks", adminAllTracks.size.toString(), MaterialTheme.colorScheme.secondary, Modifier.weight(1f))
+                                    }
+                                }
+                            }
+
+                            if (canUploadWorldwideMusic) {
+                                item(key = "quick_upload_songs_cta") {
+                                    Surface(
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        border = BorderStroke(1.dp, ElectricGreen.copy(alpha = 0.55f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(16.dp),
+                                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.LibraryMusic,
+                                                    contentDescription = null,
+                                                    tint = ElectricGreen,
+                                                    modifier = Modifier.size(30.dp)
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        "Upload Worldwide Songs",
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    Text(
+                                                        "Publish 1 song or bulk import 500+ songs from a folder, CSV, JSON, or links globally.",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Button(
+                                                    onClick = {
+                                                        openUploadInBulkMode = true
+                                                        selectedTab = 1
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricGreen, contentColor = Color.Black),
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("admin_quick_open_bulk_upload_btn")
+                                                ) {
+                                                    Text("Bulk Upload (500+)", fontWeight = FontWeight.Bold, maxLines = 1)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        openUploadInBulkMode = false
+                                                        selectedTab = 1
+                                                    },
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("admin_quick_open_upload_songs_btn")
+                                                ) {
+                                                    Text("Single Song", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -564,8 +641,98 @@ fun AdminDashboardScreen(
                             }
                         }
 
-                        // TAB 1: VYBES MUSIC MODERATION, ARTISTS & COPYRIGHT TAKEDOWN
+                        // TAB 1: UPLOAD WORLDWIDE SONGS
                         1 -> {
+                            item(key = "worldwide_upload_studio") {
+                                AdminWorldwideUploadSection(
+                                    canUpload = canUploadWorldwideMusic,
+                                    userRoleLabel = if (isAppOwner) "OWNER" else userMusicRole,
+                                    onUploadWorldwideTrack = viewModel::adminUploadWorldwideTrack,
+                                    onPreviewTrack = { previewTrack -> viewModel.playTrackInVybes(previewTrack) },
+                                    existingTracks = adminAllTracks,
+                                    bulkUploadProgress = bulkUploadProgress,
+                                    onBulkUploadWorldwideTracks = { list -> viewModel.adminBulkUploadWorldwideTracks(list) },
+                                    onCancelBulkUpload = viewModel::cancelBulkMusicUpload,
+                                    initialBulkMode = openUploadInBulkMode
+                                )
+                            }
+
+                            item(key = "uploaded_worldwide_catalog_header") {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "Uploaded Worldwide Catalog (${adminAllTracks.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            if (adminAllTracks.isEmpty()) {
+                                item(key = "uploaded_worldwide_empty") {
+                                    Text(
+                                        "Songs you publish above appear here immediately and stream live to VYBES Music listeners worldwide.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else {
+                                items(adminAllTracks.take(30), key = { "up_${it.id}" }) { track ->
+                                    val isLive = track.status.equals("APPROVED", ignoreCase = true) && !track.takedownActive
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            com.example.music.ui.MusicArtworkThumb(
+                                                artworkUrl = track.artworkUrl,
+                                                contentDescription = track.title,
+                                                size = 48.dp,
+                                                cornerRadius = 10.dp
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(track.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(
+                                                    "${track.artistName} • ${track.region.ifBlank { "Global" }} • ${track.language.ifBlank { "English" }}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    "${if (isLive) "LIVE" else track.status} • ${track.authorizedTerritories.ifEmpty { listOf("GLOBAL") }.joinToString(", ")} • ${track.playsCount} plays",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (isLive) ElectricGreen else RosePulse
+                                                )
+                                            }
+                                            IconButton(onClick = { viewModel.playTrackInVybes(track, adminAllTracks) }) {
+                                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Play uploaded song", tint = ElectricGreen)
+                                            }
+                                            if (canUploadWorldwideMusic) {
+                                                IconButton(onClick = { viewModel.adminSetTrackPublished(track.id, !isLive) }) {
+                                                    Icon(
+                                                        imageVector = if (isLive) Icons.Rounded.Archive else Icons.Rounded.CheckCircle,
+                                                        contentDescription = if (isLive) "Unpublish song" else "Publish song",
+                                                        tint = if (isLive) MaterialTheme.colorScheme.onSurfaceVariant else ElectricGreen
+                                                    )
+                                                }
+                                            }
+                                            if (canDeleteWorldwideMusic) {
+                                                IconButton(onClick = { viewModel.adminDeleteTrack(track.id, track.title) }) {
+                                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete song", tint = RosePulse)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // TAB 2: VYBES MUSIC MODERATION, ARTISTS & COPYRIGHT TAKEDOWN
+                        2 -> {
                             item(key = "music_kpi_grid") {
                                 val totalPlays = adminAllTracks.sumOf { it.playsCount }
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -734,8 +901,8 @@ fun AdminDashboardScreen(
                             }
                         }
 
-                        // TAB 2: GLOBAL CATALOGUE & AUTOMATIC NEW RELEASE DISTRIBUTION
-                        2 -> {
+                        // TAB 3: GLOBAL CATALOGUE & AUTOMATIC NEW RELEASE DISTRIBUTION
+                        3 -> {
                             item(key = "global_catalogue_root") {
                                 AdminGlobalCatalogueSection(
                                     summary = globalCatalogueSummary,
@@ -776,8 +943,8 @@ fun AdminDashboardScreen(
                             }
                         }
 
-                        // TAB 3: OWNER & TEAM ROSTER
-                        3 -> {
+                        // TAB 4: OWNER & TEAM ROSTER
+                        4 -> {
                             item(key = "owner_card") {
                                 Surface(
                                     shape = RoundedCornerShape(20.dp),
@@ -855,8 +1022,8 @@ fun AdminDashboardScreen(
                             }
                         }
 
-                        // TAB 4: USERS DIRECTORY & CONTROLS
-                        4 -> {
+                        // TAB 5: USERS DIRECTORY & CONTROLS
+                        5 -> {
                             item(key = "user_search_bar") {
                                 OutlinedTextField(
                                     value = userSearch,
@@ -922,8 +1089,8 @@ fun AdminDashboardScreen(
                             }
                         }
 
-                        // TAB 5: DIRECT CONTENT MODERATION (POSTS, REELS, STORIES, COMMUNITIES)
-                        5 -> {
+                        // TAB 6: DIRECT CONTENT MODERATION (POSTS, REELS, STORIES, COMMUNITIES)
+                        6 -> {
                             item(key = "posts_header") {
                                 Text("Posts & Reels (${adminAllPosts.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             }
@@ -1010,7 +1177,7 @@ fun AdminDashboardScreen(
                             }
                         }
 
-                        // TAB 6: MODERATION REPORTS
+                        // TAB 7: MODERATION REPORTS
                         else -> {
                             if (adminReports.isEmpty()) {
                                 item {

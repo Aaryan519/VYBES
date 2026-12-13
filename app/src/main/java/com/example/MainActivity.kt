@@ -112,7 +112,7 @@ private sealed interface VybesOverlay {
     data class InstagramIntegration(val initialTab: Int = 0) : VybesOverlay
     data object AdminDashboard : VybesOverlay
     data object CallHistory : VybesOverlay
-    data object MusicAdminStudio : VybesOverlay
+    data class MusicAdminStudio(val initialBulkMode: Boolean = false) : VybesOverlay
 }
 
 class MainActivity : ComponentActivity() {
@@ -506,10 +506,10 @@ private fun VybesAuthenticatedApp(
                         VybesTab.MUSIC -> VybesMusicTabSlot(
                             viewModel = viewModel,
                             isAdminOrOwner = isAdmin || isAppOwner,
-                            onOpenAdminStudio = {
+                            onOpenAdminStudio = { bulkMode ->
                                 if (isAdmin || isAppOwner) {
                                     viewModel.ensureAdminStreamsStarted()
-                                    pushOverlay(VybesOverlay.MusicAdminStudio)
+                                    pushOverlay(VybesOverlay.MusicAdminStudio(initialBulkMode = bulkMode))
                                 }
                             }
                         )
@@ -577,7 +577,14 @@ private fun VybesAuthenticatedApp(
                     is VybesOverlay.Create -> CreateContentScreen(
                         viewModel = viewModel,
                         initialMode = activeOverlay.mode,
-                        onClose = { popOverlay() }
+                        onClose = { popOverlay() },
+                        onOpenAdminMusicUpload = { bulkMode ->
+                            if (isAdmin || isAppOwner) {
+                                viewModel.ensureAdminStreamsStarted()
+                                popOverlay()
+                                pushOverlay(VybesOverlay.MusicAdminStudio(initialBulkMode = bulkMode))
+                            }
+                        }
                     )
 
                     is VybesOverlay.Messages -> {
@@ -659,9 +666,10 @@ private fun VybesAuthenticatedApp(
                         onBack = { popOverlay() }
                     )
 
-                    VybesOverlay.MusicAdminStudio -> MusicAdminStudioOverlaySlot(
+                    is VybesOverlay.MusicAdminStudio -> MusicAdminStudioOverlaySlot(
                         viewModel = viewModel,
                         isAuthorizedAdmin = isAdmin || isAppOwner,
+                        initialBulkMode = activeOverlay.initialBulkMode,
                         onBack = { popOverlay() }
                     )
                         }
@@ -773,7 +781,7 @@ private fun VybesAuthenticatedApp(
 private fun VybesMusicTabSlot(
     viewModel: VybesMainViewModel,
     isAdminOrOwner: Boolean,
-    onOpenAdminStudio: () -> Unit
+    onOpenAdminStudio: (bulkMode: Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
@@ -802,13 +810,11 @@ private fun VybesMusicTabSlot(
     val downloadSettings by viewModel.downloadSettings.collectAsStateWithLifecycle()
     val storageSummary by viewModel.offlineStorageSummary.collectAsStateWithLifecycle()
     val featuredPlaylists by viewModel.featuredPlaylists.collectAsStateWithLifecycle()
-    val radioStations by viewModel.radioStations.collectAsStateWithLifecycle()
-    val podcastShows by viewModel.podcastShows.collectAsStateWithLifecycle()
-    val saavnHomeBundle by viewModel.saavnHomeBundle.collectAsStateWithLifecycle()
+    val globalChartsBundle by viewModel.globalChartsBundle.collectAsStateWithLifecycle()
+    val selectedIndianLanguage by viewModel.selectedIndianLanguage.collectAsStateWithLifecycle()
+    val indianLanguageShelves by viewModel.indianLanguageShelves.collectAsStateWithLifecycle()
+    val isLoadingLanguageShelf by viewModel.isLoadingLanguageShelf.collectAsStateWithLifecycle()
     val activeArtistDiscography by viewModel.activeArtistDiscography.collectAsStateWithLifecycle()
-    val artistPaginationLoading by viewModel.artistPaginationLoading.collectAsStateWithLifecycle()
-    val activePodcastDetails by viewModel.activePodcastDetails.collectAsStateWithLifecycle()
-    val podcastDetailsLoading by viewModel.podcastDetailsLoading.collectAsStateWithLifecycle()
     val authorizedMatchBusy by viewModel.authorizedMatchBusy.collectAsStateWithLifecycle()
     var shareTargetTrack by remember { mutableStateOf<VybesTrack?>(null) }
 
@@ -827,6 +833,7 @@ private fun VybesMusicTabSlot(
         isAdminOrOwner = isAdminOrOwner,
         playerState = playerState,
         discoveryBundle = discoveryBundle,
+        globalChartsBundle = globalChartsBundle,
         allCatalogTracks = allCatalogTracks,
         allArtists = allArtists,
         allAlbums = allAlbums,
@@ -835,12 +842,14 @@ private fun VybesMusicTabSlot(
         followedArtists = followedArtists,
         myPlaylists = myPlaylists,
         publicPlaylists = publicPlaylists,
+        featuredPlaylists = featuredPlaylists,
         listeningHistory = listeningHistory,
         friendsActivity = friendsActivity,
         activityVisibility = myProfile?.listeningVisibility ?: "PUBLIC",
         searchQuery = searchQuery,
         searchSnapshot = searchSnapshot,
         searchLoading = searchLoading,
+        hasMoreSearchResults = hasMoreSearch,
         recentSearches = recentSearches,
         searchSuggestions = suggestions,
         providerDescriptors = providerDescriptors,
@@ -848,11 +857,17 @@ private fun VybesMusicTabSlot(
         downloadsMap = downloadsMap,
         downloadSettings = downloadSettings,
         storageSummary = storageSummary,
+        activeArtistDiscography = activeArtistDiscography,
+        authorizedMatchBusy = authorizedMatchBusy,
+        userDisplayName = myProfile?.displayName?.ifBlank { myProfile?.username.orEmpty() }.orEmpty(),
+        isRefreshingDiscovery = isRefreshingCatalog,
         onSearchQueryChange = viewModel::setMusicSearchQuery,
         onExecuteSearch = viewModel::executeUnifiedMusicSearch,
+        onLoadMoreSearch = viewModel::loadMoreMusicSearch,
         onClearRecentSearches = viewModel::clearRecentSearches,
         onRefreshDiscovery = { viewModel.refreshGlobalMusicCatalog(forceRefresh = true) },
         onRefreshProviders = viewModel::refreshProviderHealth,
+        onResumeCurrentTrack = { viewModel.audioPlayer.togglePlayPause() },
         onPlayTrack = viewModel::playTrackInVybes,
         onShufflePlay = { list -> viewModel.playQueueInVybes(list, startIndex = 0, shuffled = true) },
         onPlayNext = viewModel::playNextTrack,
@@ -867,20 +882,22 @@ private fun VybesMusicTabSlot(
         onVerifyDownload = viewModel::verifyOfflineTrackIntegrity,
         onClearAllDownloads = viewModel::clearAllOfflineDownloads,
         onUpdateDownloadSettings = viewModel::updateDownloadSettings,
-        onCreatePlaylist = { title, desc, genre, isPublic, collab ->
+        onCreatePlaylist = { title, desc, genre, coverUrl, isPublic, collab ->
             viewModel.createVybesPlaylist(
                 title = title,
                 description = desc,
                 genre = genre,
+                coverUrl = coverUrl,
                 visibility = if (isPublic) "PUBLIC" else "PRIVATE",
                 collaborative = collab
             )
         },
-        onUpdatePlaylist = { id, title, desc, genre, isPublic, collab ->
+        onUpdatePlaylist = { id, title, desc, genre, coverUrl, isPublic, collab ->
             viewModel.updateVybesPlaylist(
                 playlistId = id,
                 title = title,
                 description = desc,
+                coverUrl = coverUrl,
                 genre = genre,
                 visibility = if (isPublic) "PUBLIC" else "PRIVATE",
                 collaborative = collab
@@ -889,59 +906,23 @@ private fun VybesMusicTabSlot(
         onDeletePlaylist = viewModel::deleteVybesPlaylist,
         onAddTrackToPlaylist = viewModel::addTrackToPlaylistById,
         onRemoveTrackFromPlaylist = viewModel::removeTrackFromPlaylist,
-        onReorderPlaylistTracks = viewModel::reorderPlaylistTracks,
         onShareTrack = { t -> shareTargetTrack = t },
         onShareAlbum = { a -> viewModel.shareAlbumToVybes(context, a) },
         onSharePlaylist = { p -> viewModel.sharePlaylistToVybes(context, p) },
         onSetActivityVisibility = viewModel::updateListeningPrivacy,
-        onOpenAdminStudio = onOpenAdminStudio,
-        userDisplayName = myProfile?.displayName?.ifBlank { myProfile?.username.orEmpty() }.orEmpty(),
-        isRefreshingDiscovery = isRefreshingCatalog,
-        hasMoreSearchResults = hasMoreSearch,
-        onLoadMoreSearch = viewModel::loadMoreMusicSearch,
         onClearListeningHistory = viewModel::clearListeningHistory,
-        onResumeCurrentTrack = { viewModel.audioPlayer.togglePlayPause() },
-        featuredPlaylists = featuredPlaylists,
-        radioStations = radioStations,
-        podcastShows = podcastShows,
-        onPlayRadioStation = viewModel::playRadioStation,
         onInspectArtist = viewModel::hydrateRemoteArtist,
         onInspectAlbum = viewModel::hydrateRemoteAlbum,
         onInspectPlaylist = viewModel::hydrateRemotePlaylist,
-        saavnHomeBundle = saavnHomeBundle,
-        activeArtistDiscography = activeArtistDiscography,
-        artistPaginationLoading = artistPaginationLoading,
-        activePodcastDetails = activePodcastDetails,
-        podcastDetailsLoading = podcastDetailsLoading,
-        authorizedMatchBusy = authorizedMatchBusy,
-        onCreateRadioStation = viewModel::createAndPlayRadioStation,
-        onInspectPodcast = viewModel::inspectPodcastShow,
-        onDismissPodcastDetails = viewModel::clearPodcastDetails,
-        onLoadMoreArtistSongs = viewModel::loadMoreArtistSongs,
-        onLoadMoreArtistAlbums = viewModel::loadMoreArtistAlbums,
         onFindAndPlayAuthorizedMatch = viewModel::findAndPlayAuthorizedMatch,
         onFetchLyricsPreview = viewModel::fetchTrackLyricsPreview,
-        onCreatePlaylistWithCover = { title, desc, genre, coverUrl, isPublic, collab ->
-            viewModel.createVybesPlaylist(
-                title = title,
-                description = desc,
-                genre = genre,
-                coverUrl = coverUrl,
-                visibility = if (isPublic) "PUBLIC" else "PRIVATE",
-                collaborative = collab
-            )
-        },
-        onUpdatePlaylistWithCover = { id, title, desc, genre, coverUrl, isPublic, collab ->
-            viewModel.updateVybesPlaylist(
-                playlistId = id,
-                title = title,
-                description = desc,
-                coverUrl = coverUrl,
-                genre = genre,
-                visibility = if (isPublic) "PUBLIC" else "PRIVATE",
-                collaborative = collab
-            )
-        }
+        onOpenOfficialYouTube = viewModel::openTrackInOfficialYouTube,
+        onOpenAdminStudio = { onOpenAdminStudio(false) },
+        onOpenBulkUpload = { onOpenAdminStudio(true) },
+        selectedIndianLanguage = selectedIndianLanguage,
+        indianLanguageShelves = indianLanguageShelves,
+        isLoadingLanguageShelf = isLoadingLanguageShelf,
+        onSelectIndianLanguage = viewModel::selectIndianLanguage
     )
 
     shareTargetTrack?.let { tr ->
@@ -965,6 +946,7 @@ private fun VybesMusicTabSlot(
 private fun MusicAdminStudioOverlaySlot(
     viewModel: VybesMainViewModel,
     isAuthorizedAdmin: Boolean,
+    initialBulkMode: Boolean = false,
     onBack: () -> Unit
 ) {
     val adminTracks by viewModel.adminAllTracks.collectAsStateWithLifecycle()
@@ -977,6 +959,7 @@ private fun MusicAdminStudioOverlaySlot(
     val teamMembers by viewModel.teamMembers.collectAsStateWithLifecycle()
     val providerDescriptors by viewModel.providerHealthReports.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val bulkUploadProgress by viewModel.bulkUploadProgress.collectAsStateWithLifecycle()
 
     val mergedTracks = remember(adminTracks, catalogTracks) {
         (adminTracks + catalogTracks).distinctBy { it.id }
@@ -1003,7 +986,13 @@ private fun MusicAdminStudioOverlaySlot(
         playbackTelemetry = playerState.telemetry,
         onAssignMusicRole = viewModel::assignMusicTeamRole,
         onRemoveMusicTeamMember = viewModel::removeMusicTeamMember,
-        onRefreshProviders = viewModel::refreshProviderHealth
+        onRefreshProviders = viewModel::refreshProviderHealth,
+        onUploadWorldwideTrack = viewModel::adminUploadWorldwideTrack,
+        onPlayTrack = { track -> viewModel.playTrackInVybes(track, mergedTracks) },
+        bulkUploadProgress = bulkUploadProgress,
+        onBulkUploadWorldwideTracks = { list -> viewModel.adminBulkUploadWorldwideTracks(list) },
+        onCancelBulkUpload = viewModel::cancelBulkMusicUpload,
+        initialBulkMode = initialBulkMode
     )
 }
 

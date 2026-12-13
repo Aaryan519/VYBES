@@ -6,7 +6,9 @@ import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
+import android.os.Bundle
 import android.util.Log
+import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -14,6 +16,8 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.example.data.AuthorizedStudioAudioGenerator
@@ -136,7 +140,9 @@ class MusicPlayerController(
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
+    private var fallbackExoPlayer: ExoPlayer? = null
     private var isConnectingController = false
+    private var controllerConnectTimeoutJob: Job? = null
     private var pendingTrack: VybesTrack? = null
     private var pendingSeekMs: Long = 0L
     private var remainingMirrors: MutableList<String> = mutableListOf()
@@ -147,6 +153,12 @@ class MusicPlayerController(
     private var sleepTimerJob: Job? = null
     private var sessionBridgeJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private fun activePlayer(): Player? {
+        val ctrl = mediaController
+        if (ctrl != null && ctrl.isConnected) return ctrl
+        return fallbackExoPlayer
+    }
 
     @Volatile private var prepareRequestedAtMs: Long = 0L
     private var totalStartupLatencyMs: Long = 0L
@@ -172,7 +184,7 @@ class MusicPlayerController(
                     )
                 }
                 Player.STATE_READY -> {
-                    val dur = mediaController?.duration?.takeIf { it > 0L } ?: _state.value.durationMs
+                    val dur = activePlayer()?.duration?.takeIf { it > 0L } ?: _state.value.durationMs
                     val now = System.currentTimeMillis()
                     val startupMs = if (prepareRequestedAtMs > 0L) (now - prepareRequestedAtMs).coerceAtLeast(1L) else 0L
                     if (startupMs > 0L) {
@@ -202,7 +214,7 @@ class MusicPlayerController(
 
         override fun onPlayerError(error: PlaybackException) {
             val track = _state.value.currentTrack
-            val resumeMs = (mediaController?.currentPosition?.takeIf { it > 0L } ?: _state.value.positionMs).coerceAtLeast(0L)
+            val resumeMs = (activePlayer()?.currentPosition?.takeIf { it > 0L } ?: _state.value.positionMs).coerceAtLeast(0L)
             if (track != null && remainingMirrors.isNotEmpty()) {
                 val mirrorUrl = remainingMirrors.removeAt(0)
                 _state.update { it.copy(isBuffering = true, statusNotice = "Switching to backup audio mirror...") }
@@ -275,35 +287,78 @@ class MusicPlayerController(
     }
 
     private fun ensureControllerConnected(appContext: Context) {
-        val current = mediaController
-        if (current != null && current.isConnected) return
+        if (activePlayer() != null) return
         if (isConnectingController) return
         isConnectingController = true
+        controllerConnectTimeoutJob?.cancel()
+        controllerConnectTimeoutJob = scope.launch(Dispatchers.Main) {
+            delay(3_000L)
+            if (isConnectingController && activePlayer() == null) {
+                Log.w(TAG, "MediaController connection timed out — switching to direct ExoPlayer fallback")
+                isConnectingController = false
+                activateFallbackPlayerAndFlush(appContext)
+            }
+        }
         runCatching {
             controllerFuture?.let { runCatching { MediaController.releaseFuture(it) } }
             val token = SessionToken(appContext, ComponentName(appContext, VybesMusicPlaybackService::class.java))
             val future = MediaController.Builder(appContext, token).buildAsync()
             controllerFuture = future
             future.addListener({
+                controllerConnectTimeoutJob?.cancel()
                 isConnectingController = false
                 runCatching {
                     val ctrl = future.get()
+                    val activeFallbackPos = fallbackExoPlayer?.let { fb ->
+                        val shouldResume = fb.isPlaying || fb.playbackState == Player.STATE_BUFFERING
+                        val pos = fb.currentPosition.coerceAtLeast(0L)
+                        fb.removeListener(listener)
+                        fb.release()
+                        fallbackExoPlayer = null
+                        if (shouldResume) pos else null
+                    }
                     mediaController = ctrl
                     ctrl.addListener(listener)
                     ctrl.volume = _state.value.volume
                     ctrl.setPlaybackParameters(PlaybackParameters(_state.value.playbackSpeed))
-                    pendingTrack?.let { next ->
-                        pendingTrack = null
-                        prepareAndPlay(next, pendingSeekMs)
+                    val nextTrack = pendingTrack ?: if (activeFallbackPos != null) _state.value.currentTrack else null
+                    val nextSeek = if (pendingTrack != null) pendingSeekMs else (activeFallbackPos ?: 0L)
+                    pendingTrack = null
+                    if (nextTrack != null) {
+                        prepareAndPlay(nextTrack, nextSeek)
                     }
                 }.onFailure { e ->
-                    Log.w(TAG, "MediaController connection failed", e)
+                    Log.w(TAG, "MediaController connection failed — using direct ExoPlayer fallback", e)
                     mediaController = null
-                    _state.update { it.copy(isBuffering = false, isPlaying = false, statusNotice = "Audio service unavailable — tap Play to retry") }
+                    activateFallbackPlayerAndFlush(appContext)
                 }
             }, ContextCompat.getMainExecutor(appContext))
-        }.onFailure {
+        }.onFailure { e ->
+            Log.w(TAG, "MediaController builder failed — using direct ExoPlayer fallback", e)
+            controllerConnectTimeoutJob?.cancel()
             isConnectingController = false
+            activateFallbackPlayerAndFlush(appContext)
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun activateFallbackPlayerAndFlush(appContext: Context) {
+        runCatching {
+            if (fallbackExoPlayer == null) {
+                val player = VybesMusicPlaybackService.buildConfiguredExoPlayer(appContext)
+                player.addListener(listener)
+                player.volume = _state.value.volume
+                player.setPlaybackParameters(PlaybackParameters(_state.value.playbackSpeed))
+                runCatching { VybesMusicAudioBridge.publishSessionId(player.audioSessionId) }
+                fallbackExoPlayer = player
+            }
+            pendingTrack?.let { next ->
+                pendingTrack = null
+                prepareAndPlay(next, pendingSeekMs)
+            }
+        }.onFailure { err ->
+            Log.e(TAG, "Fallback ExoPlayer initialization failed", err)
+            _state.update { it.copy(isBuffering = false, isPlaying = false, statusNotice = "Audio engine unavailable — tap Play to retry") }
         }
     }
 
@@ -316,11 +371,11 @@ class MusicPlayerController(
                     if (cur.networkInterrupted && cur.currentTrack != null) {
                         scope.launch(Dispatchers.Main) {
                             _state.update { it.copy(statusNotice = "Network restored — resuming...", isBuffering = true) }
-                            val ctrl = mediaController
-                            if (ctrl != null && ctrl.isConnected) {
-                                ctrl.prepare()
-                                ctrl.seekTo(cur.positionMs)
-                                ctrl.play()
+                            val player = activePlayer()
+                            if (player != null) {
+                                player.prepare()
+                                player.seekTo(cur.positionMs)
+                                player.play()
                             } else {
                                 prepareAndPlay(cur.currentTrack, cur.positionMs)
                             }
@@ -412,9 +467,9 @@ class MusicPlayerController(
     fun togglePlayPause() {
         val cur = _state.value
         val track = cur.currentTrack ?: return
-        val ctrl = mediaController
-        if (ctrl != null && ctrl.isConnected && ctrl.mediaItemCount > 0) {
-            if (ctrl.isPlaying) ctrl.pause() else ctrl.play()
+        val player = activePlayer()
+        if (player != null && player.mediaItemCount > 0) {
+            if (player.isPlaying) player.pause() else player.play()
         } else if (context != null) {
             prepareAndPlay(track, cur.positionMs)
         } else {
@@ -423,7 +478,7 @@ class MusicPlayerController(
     }
 
     fun pause() {
-        mediaController?.pause()
+        activePlayer()?.pause()
         _state.update { it.copy(isPlaying = false) }
     }
 
@@ -432,8 +487,7 @@ class MusicPlayerController(
         val maxDur = cur.durationMs.coerceAtLeast(cur.currentTrack?.durationMs ?: 1L).coerceAtLeast(1L)
         val clamped = positionMs.coerceIn(0L, maxDur)
         runCatching {
-            val ctrl = mediaController
-            if (ctrl != null && ctrl.isConnected) ctrl.seekTo(clamped)
+            activePlayer()?.seekTo(clamped)
         }
         _state.update { it.copy(positionMs = clamped) }
         persistSessionAsync()
@@ -441,14 +495,14 @@ class MusicPlayerController(
 
     fun setVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
-        runCatching { mediaController?.volume = clamped }
+        runCatching { activePlayer()?.volume = clamped }
         _state.update { it.copy(volume = clamped) }
     }
 
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.5f, 2.0f)
         runCatching {
-            mediaController?.setPlaybackParameters(PlaybackParameters(clamped))
+            activePlayer()?.setPlaybackParameters(PlaybackParameters(clamped))
         }
         _state.update { it.copy(playbackSpeed = clamped) }
         persistSessionAsync()
@@ -465,7 +519,7 @@ class MusicPlayerController(
         _state.update { it.copy(activeQualityTier = effective) }
         val activeTrack = cur.currentTrack
         if (activeTrack != null && cur.isPlaying) {
-            val resumePos = mediaController?.currentPosition?.takeIf { it > 0L } ?: cur.positionMs
+            val resumePos = activePlayer()?.currentPosition?.takeIf { it > 0L } ?: cur.positionMs
             prepareAndPlay(activeTrack, resumePos)
         }
         persistSessionAsync()
@@ -483,7 +537,7 @@ class MusicPlayerController(
         }
         val activeTrack = cur.currentTrack
         if (activeTrack != null && cur.isPlaying && !cur.isOfflinePlayback) {
-            val resumePos = mediaController?.currentPosition?.takeIf { it > 0L } ?: cur.positionMs
+            val resumePos = activePlayer()?.currentPosition?.takeIf { it > 0L } ?: cur.positionMs
             prepareAndPlay(activeTrack, resumePos)
         }
         persistSessionAsync()
@@ -649,6 +703,9 @@ class MusicPlayerController(
 
     private fun prepareAndPlay(track: VybesTrack, seekMs: Long) {
         val appCtx = context?.applicationContext ?: return
+        if (activePlayer() == null) {
+            ensureControllerConnected(appCtx)
+        }
         prepareRequestedAtMs = System.currentTimeMillis()
         prepareJob?.cancel()
         prepareJob = scope.launch {
@@ -663,8 +720,8 @@ class MusicPlayerController(
                         statusNotice = "Playing from verified offline storage"
                     )
                 }
-                val ctrl = mediaController
-                if (ctrl == null || !ctrl.isConnected) {
+                val player = activePlayer()
+                if (player == null) {
                     pendingTrack = track
                     pendingSeekMs = seekMs
                     ensureControllerConnected(appCtx)
@@ -711,8 +768,8 @@ class MusicPlayerController(
                 Uri.parse(resolution.primaryUrl)
             }
 
-            val ctrl = mediaController
-            if (ctrl == null || !ctrl.isConnected) {
+            val player = activePlayer()
+            if (player == null) {
                 pendingTrack = track
                 pendingSeekMs = seekMs
                 ensureControllerConnected(appCtx)
@@ -728,30 +785,14 @@ class MusicPlayerController(
     }
 
     private fun loadUriIntoController(track: VybesTrack, uri: Uri, seekMs: Long, isHls: Boolean) {
-        val ctrl = mediaController ?: return
-        val metadata = MediaMetadata.Builder()
-            .setTitle(track.title)
-            .setArtist(track.artistName)
-            .setAlbumTitle(track.albumTitle.ifBlank { "VYBES Music" })
-            .apply {
-                if (track.artworkUrl.startsWith("https://")) {
-                    setArtworkUri(Uri.parse(track.artworkUrl))
-                }
-            }
-            .build()
-        val itemBuilder = MediaItem.Builder()
-            .setMediaId(track.id)
-            .setUri(uri)
-            .setMediaMetadata(metadata)
-        if (isHls) {
-            itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
-        }
-        ctrl.setMediaItem(itemBuilder.build())
-        ctrl.volume = _state.value.volume
-        ctrl.setPlaybackParameters(PlaybackParameters(_state.value.playbackSpeed))
-        ctrl.prepare()
-        if (seekMs > 0L) ctrl.seekTo(seekMs)
-        ctrl.play()
+        val player = activePlayer() ?: return
+        val mediaItem = buildPlayableMediaItem(track = track, uri = uri, isHls = isHls)
+        player.setMediaItem(mediaItem)
+        player.volume = _state.value.volume
+        player.setPlaybackParameters(PlaybackParameters(_state.value.playbackSpeed))
+        player.prepare()
+        if (seekMs > 0L) player.seekTo(seekMs)
+        player.play()
         startTicker()
     }
 
@@ -759,12 +800,12 @@ class MusicPlayerController(
         tickerJob?.cancel()
         tickerJob = scope.launch {
             while (isActive) {
-                val ctrl = mediaController
-                if (ctrl != null && ctrl.isConnected) {
-                    val pos = ctrl.currentPosition.coerceAtLeast(0L)
-                    val dur = ctrl.duration.takeIf { it > 0L } ?: _state.value.durationMs
+                val player = activePlayer()
+                if (player != null) {
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    val dur = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
                     _state.update { it.copy(positionMs = pos, durationMs = dur) }
-                    if (!ctrl.isPlaying) break
+                    if (!player.isPlaying) break
                 } else {
                     break
                 }
@@ -832,10 +873,11 @@ class MusicPlayerController(
         tickerJob?.cancel()
         prepareJob?.cancel()
         sleepTimerJob?.cancel()
+        controllerConnectTimeoutJob?.cancel()
         remainingMirrors.clear()
         runCatching { prefs?.edit()?.clear()?.apply() }
-        mediaController?.stop()
-        mediaController?.clearMediaItems()
+        activePlayer()?.stop()
+        activePlayer()?.clearMediaItems()
         _state.value = MusicPlayerState()
     }
 
@@ -844,6 +886,7 @@ class MusicPlayerController(
         prepareJob?.cancel()
         sleepTimerJob?.cancel()
         sessionBridgeJob?.cancel()
+        controllerConnectTimeoutJob?.cancel()
         equalizer.release()
         context?.applicationContext?.let { appCtx ->
             networkCallback?.let { cb ->
@@ -857,6 +900,9 @@ class MusicPlayerController(
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         mediaController = null
+        fallbackExoPlayer?.removeListener(listener)
+        fallbackExoPlayer?.release()
+        fallbackExoPlayer = null
     }
 
     internal fun simulateTrackEndForTest() {
@@ -876,5 +922,38 @@ class MusicPlayerController(
         private const val KEY_DATA_SAVER = "data_saver"
 
         val PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+
+        /**
+         * Builds a Media3 MediaItem carrying BOTH localConfiguration.uri (for direct ExoPlayer)
+         * AND requestMetadata.mediaUri (required to survive MediaController -> MediaSessionService IPC).
+         */
+        internal fun buildPlayableMediaItem(track: VybesTrack, uri: Uri, isHls: Boolean): MediaItem {
+            val metadata = MediaMetadata.Builder()
+                .setTitle(track.title)
+                .setArtist(track.artistName)
+                .setAlbumTitle(track.albumTitle.ifBlank { "VYBES Music" })
+                .apply {
+                    if (track.artworkUrl.startsWith("https://")) {
+                        setArtworkUri(Uri.parse(track.artworkUrl))
+                    }
+                }
+                .build()
+            val reqExtras = Bundle().apply {
+                putBoolean(VybesMusicPlaybackService.EXTRA_IS_HLS, isHls)
+            }
+            val requestMetadata = MediaItem.RequestMetadata.Builder()
+                .setMediaUri(uri)
+                .setExtras(reqExtras)
+                .build()
+            val itemBuilder = MediaItem.Builder()
+                .setMediaId(track.id)
+                .setUri(uri)
+                .setMediaMetadata(metadata)
+                .setRequestMetadata(requestMetadata)
+            if (isHls) {
+                itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
+            return itemBuilder.build()
+        }
     }
 }

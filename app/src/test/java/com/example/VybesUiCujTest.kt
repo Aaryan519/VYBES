@@ -385,7 +385,7 @@ class VybesUiCujTest {
     }
 
     @Test
-    fun `CUJ 10 - VybesMusicScreen renders 6-section Beatly-inspired interface and switches sections`() {
+    fun `CUJ 10 - Rebuilt VybesMusicScreen renders cleanly, switches Home-Search-Library tabs, and triggers Admin Studio`() {
         val bundle = MusicRecommendationEngine.buildDiscoveryBundle(
             catalog = VybesOriginalsCatalog.tracks,
             artists = VybesOriginalsCatalog.artists,
@@ -440,12 +440,11 @@ class VybesUiCujTest {
                     onVerifyDownload = {},
                     onClearAllDownloads = {},
                     onUpdateDownloadSettings = {},
-                    onCreatePlaylist = { _, _, _, _, _ -> },
-                    onUpdatePlaylist = { _, _, _, _, _, _ -> },
+                    onCreatePlaylist = { _, _, _, _, _, _ -> },
+                    onUpdatePlaylist = { _, _, _, _, _, _, _ -> },
                     onDeletePlaylist = {},
                     onAddTrackToPlaylist = { _, _ -> },
                     onRemoveTrackFromPlaylist = { _, _ -> },
-                    onReorderPlaylistTracks = { _, _ -> },
                     onShareTrack = {},
                     onShareAlbum = {},
                     onSharePlaylist = {},
@@ -458,6 +457,12 @@ class VybesUiCujTest {
 
         composeRule.onNodeWithTag("vybes_music_root").assertIsDisplayed()
         composeRule.onNodeWithText("VYBES MUSIC").assertIsDisplayed()
+        composeRule.onNodeWithTag("music_tab_search").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("music_search_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("music_tab_library").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("music_library_tab").assertIsDisplayed()
         composeRule.onNodeWithTag("music_open_admin_studio_btn").performClick()
         composeRule.waitForIdle()
         assertTrue("Admin Studio button must trigger callback for admin user", openedAdmin)

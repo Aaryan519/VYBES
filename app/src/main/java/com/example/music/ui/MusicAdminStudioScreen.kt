@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Publish
 import androidx.compose.material.icons.filled.Unpublished
 import androidx.compose.material3.AlertDialog
@@ -126,7 +127,13 @@ fun MusicAdminStudioScreen(
     playbackTelemetry: MusicPlaybackTelemetry = MusicPlaybackTelemetry(),
     onAssignMusicRole: (userIdentifier: String, role: String) -> Unit = { _, _ -> },
     onRemoveMusicTeamMember: (userId: String) -> Unit = {},
-    onRefreshProviders: () -> Unit = {}
+    onRefreshProviders: () -> Unit = {},
+    onUploadWorldwideTrack: ((WorldwideTrackUploadRequest, (Result<String>) -> Unit) -> Unit)? = null,
+    onPlayTrack: (VybesTrack) -> Unit = {},
+    bulkUploadProgress: BulkUploadProgress = BulkUploadProgress(),
+    onBulkUploadWorldwideTracks: ((List<WorldwideTrackUploadRequest>) -> Unit)? = null,
+    onCancelBulkUpload: () -> Unit = {},
+    initialBulkMode: Boolean = false
 ) {
     BackHandler { onBack() }
 
@@ -160,7 +167,7 @@ fun MusicAdminStudioScreen(
 
     var selectedTab by remember { mutableIntStateOf(if (canUploadAndPublish) 0 else 1) }
     val tabs = buildList {
-        add("Upload Audio")
+        add("Upload Worldwide")
         add("Catalog (${tracks.size})")
         add("Lyrics")
         add("Albums & Genres")
@@ -217,7 +224,38 @@ fun MusicAdminStudioScreen(
 
             when (selectedTab) {
                 0 -> if (canUploadAndPublish) {
-                    AdminUploadTrackTab(onUploadTrack = onUploadTrack)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp)
+                    ) {
+                        AdminWorldwideUploadSection(
+                            canUpload = true,
+                            userRoleLabel = normalizedRole,
+                            onUploadWorldwideTrack = { req, onDone ->
+                                if (onUploadWorldwideTrack != null) {
+                                    onUploadWorldwideTrack(req, onDone)
+                                } else {
+                                    onUploadTrack(
+                                        req.title, req.artistName, req.albumTitle, req.genre,
+                                        req.language, req.releaseDate, req.durationMs,
+                                        req.audioUrl, req.artworkUrl, req.downloadAllowed,
+                                        req.lyricsLrc, req.lyricsPlain, req.translationLang,
+                                        req.translationText, req.inspection
+                                    )
+                                    onDone(Result.success("submitted"))
+                                }
+                            },
+                            onPreviewTrack = onPlayTrack,
+                            existingTracks = tracks,
+                            bulkUploadProgress = bulkUploadProgress,
+                            onBulkUploadWorldwideTracks = onBulkUploadWorldwideTracks,
+                            onCancelBulkUpload = onCancelBulkUpload,
+                            initialBulkMode = initialBulkMode
+                        )
+                        Spacer(Modifier.height(24.dp))
+                    }
                 } else {
                     Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -235,6 +273,7 @@ fun MusicAdminStudioScreen(
                     tracks = tracks,
                     canUploadAndPublish = canUploadAndPublish,
                     canDeleteCatalog = canDeleteCatalog,
+                    onPlayTrack = onPlayTrack,
                     onUpdateTrackMetadata = onUpdateTrackMetadata,
                     onPublishToggle = onPublishToggle,
                     onDeleteTrack = onDeleteTrack
@@ -268,237 +307,11 @@ fun MusicAdminStudioScreen(
 }
 
 @Composable
-private fun AdminUploadTrackTab(
-    onUploadTrack: (
-        title: String,
-        artistName: String,
-        albumTitle: String,
-        genre: String,
-        language: String,
-        releaseDate: String,
-        durationMs: Long,
-        audioUrl: String,
-        artworkUrl: String,
-        downloadAllowed: Boolean,
-        lyricsLrc: String,
-        lyricsPlain: String,
-        translationLang: String,
-        translationText: String,
-        inspection: AudioUploadValidationResult?
-    ) -> Unit
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    var title by remember { mutableStateOf("") }
-    var artist by remember { mutableStateOf("") }
-    var album by remember { mutableStateOf("") }
-    var genre by remember { mutableStateOf("Electronic") }
-    var language by remember { mutableStateOf("English") }
-    var releaseDate by remember { mutableStateOf("2026-01-01") }
-    var durationSeconds by remember { mutableStateOf("210") }
-    var audioUrl by remember { mutableStateOf("") }
-    var artworkUrl by remember { mutableStateOf("") }
-    var downloadAllowed by remember { mutableStateOf(true) }
-    var lyricsLrc by remember { mutableStateOf("") }
-    var lyricsPlain by remember { mutableStateOf("") }
-    var translationLang by remember { mutableStateOf("") }
-    var translationText by remember { mutableStateOf("") }
-    var inspection by remember { mutableStateOf<AudioUploadValidationResult?>(null) }
-    var pickedArtworkUri by remember { mutableStateOf<Uri?>(null) }
-    var rightsAttested by remember { mutableStateOf(false) }
-    var formMessage by remember { mutableStateOf<String?>(null) }
-
-    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val report = AudioProcessingPipeline.inspectLocalAudioUri(context, uri)
-                inspection = report
-                if (report.valid) {
-                    if (title.isBlank()) title = report.extractedTitle.ifBlank { report.fileName.substringBeforeLast('.') }
-                    if (artist.isBlank() && report.extractedArtist.isNotBlank()) artist = report.extractedArtist
-                    if (report.durationMs > 0L) durationSeconds = (report.durationMs / 1000L).toString()
-                    if (audioUrl.isBlank()) audioUrl = uri.toString()
-                    formMessage = "Verified ${report.detectedFormat?.formatId ?: "AUDIO"} (${report.bitrateKbps} kbps) • SHA-256 ready"
-                } else {
-                    formMessage = report.errorReason ?: "Unsupported or invalid audio file"
-                }
-            }
-        }
-    }
-
-    val artworkPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            pickedArtworkUri = uri
-            artworkUrl = uri.toString()
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Text("Upload & Transcode Master Audio", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Text(
-            text = "Supported: MP3, WAV, FLAC, AAC, M4A, OGG/Opus, WMA (max 100 MB). Magic-byte validated with non-upscaling HLS ladder.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(
-                onClick = { audioPicker.launch(arrayOf("audio/*")) },
-                modifier = Modifier.weight(1f).testTag("admin_pick_audio_btn")
-            ) {
-                Icon(Icons.Default.AudioFile, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Select Audio File")
-            }
-            OutlinedButton(
-                onClick = { artworkPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                modifier = Modifier.weight(1f).testTag("admin_pick_artwork_btn")
-            ) {
-                Icon(Icons.Default.Image, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (pickedArtworkUri != null) "Artwork Picked" else "Pick Artwork")
-            }
-        }
-
-        inspection?.let { rep ->
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = if (rep.valid) "Audio Validation Passed: ${rep.detectedFormat?.formatId ?: "AUDIO"}" else "Validation Failed",
-                        fontWeight = FontWeight.Bold,
-                        color = if (rep.valid) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
-                    )
-                    Text("File: ${rep.fileName} (${rep.sizeBytes / 1024} KB)", style = MaterialTheme.typography.bodySmall)
-                    if (rep.valid) {
-                        Text("HLS Ladder: ${rep.allowedQualities.joinToString(", ")}", style = MaterialTheme.typography.labelSmall)
-                        Text("SHA-256: ${rep.sha256Checksum.take(24)}...", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else if (!rep.errorReason.isNullOrBlank()) {
-                        Text(rep.errorReason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    }
-                }
-            }
-        }
-
-        OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Song Title *") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("admin_track_title_input"))
-        OutlinedTextField(value = artist, onValueChange = { artist = it }, label = { Text("Artist Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("admin_track_artist_input"))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(value = album, onValueChange = { album = it }, label = { Text("Album") }, singleLine = true, modifier = Modifier.weight(1f))
-            OutlinedTextField(value = genre, onValueChange = { genre = it }, label = { Text("Genre") }, singleLine = true, modifier = Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(value = language, onValueChange = { language = it }, label = { Text("Language") }, singleLine = true, modifier = Modifier.weight(1f))
-            OutlinedTextField(value = releaseDate, onValueChange = { releaseDate = it }, label = { Text("Release Date") }, singleLine = true, modifier = Modifier.weight(1f))
-            OutlinedTextField(value = durationSeconds, onValueChange = { durationSeconds = it.filter(Char::isDigit) }, label = { Text("Sec") }, singleLine = true, modifier = Modifier.width(84.dp))
-        }
-        OutlinedTextField(value = audioUrl, onValueChange = { audioUrl = it }, label = { Text("Authorized HTTPS / HLS / Original Audio URL *") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("admin_track_audio_url_input"))
-        OutlinedTextField(value = artworkUrl, onValueChange = { artworkUrl = it }, label = { Text("Artwork HTTPS URL (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column {
-                Text("Allow Licensed Offline Downloads", fontWeight = FontWeight.Medium)
-                Text("Enable only when offline caching rights are verified", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Switch(checked = downloadAllowed, onCheckedChange = { downloadAllowed = it })
-        }
-
-        OutlinedTextField(
-            value = lyricsLrc,
-            onValueChange = { lyricsLrc = it },
-            label = { Text("Synchronized LRC Lyrics (optional, e.g. [00:12.00] Line)") },
-            minLines = 3,
-            maxLines = 5,
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = lyricsPlain,
-            onValueChange = { lyricsPlain = it },
-            label = { Text("Plain Lyrics (optional)") },
-            minLines = 2,
-            maxLines = 4,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(value = translationLang, onValueChange = { translationLang = it }, label = { Text("Translation Lang") }, singleLine = true, modifier = Modifier.width(140.dp))
-            OutlinedTextField(value = translationText, onValueChange = { translationText = it }, label = { Text("Translated Lyrics") }, singleLine = true, modifier = Modifier.weight(1f))
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Checkbox(
-                checked = rightsAttested,
-                onCheckedChange = { rightsAttested = it },
-                modifier = Modifier.testTag("admin_rights_attestation_checkbox")
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = "Rights Attestation: I confirm VYBES or the verified rights holder holds authorized streaming rights for this audio file.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-
-        formMessage?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
-        }
-
-        Button(
-            onClick = {
-                if (title.isBlank() || artist.isBlank() || audioUrl.isBlank()) {
-                    formMessage = "Title, artist, and authorized audio URL are required."
-                } else if (!rightsAttested) {
-                    formMessage = "Please confirm the Rights Attestation checkbox before publishing."
-                } else {
-                    val durMs = (durationSeconds.toLongOrNull() ?: 210L).coerceAtLeast(10L) * 1000L
-                    onUploadTrack(
-                        title.trim(), artist.trim(), album.trim(), genre.trim().ifBlank { "Electronic" },
-                        language.trim().ifBlank { "English" }, releaseDate.trim().ifBlank { "2026-01-01" },
-                        durMs, audioUrl.trim(), artworkUrl.trim(), downloadAllowed,
-                        lyricsLrc.trim(), lyricsPlain.trim(), translationLang.trim(), translationText.trim(),
-                        inspection
-                    )
-                    formMessage = "Track submitted to VYBES Music catalog."
-                    title = ""
-                    artist = ""
-                    album = ""
-                    audioUrl = ""
-                    lyricsLrc = ""
-                    lyricsPlain = ""
-                    rightsAttested = false
-                    inspection = null
-                }
-            },
-            enabled = rightsAttested,
-            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("admin_publish_track_btn")
-        ) {
-            Icon(Icons.Default.Publish, null)
-            Spacer(Modifier.width(8.dp))
-            Text("Publish Track to VYBES Music")
-        }
-        Spacer(Modifier.height(24.dp))
-    }
-}
-
-@Composable
 private fun AdminCatalogManagerTab(
     tracks: List<VybesTrack>,
     canUploadAndPublish: Boolean,
     canDeleteCatalog: Boolean,
+    onPlayTrack: (VybesTrack) -> Unit,
     onUpdateTrackMetadata: (String, String, String, String, String, String, Boolean) -> Unit,
     onPublishToggle: (String, Boolean) -> Unit,
     onDeleteTrack: (String) -> Unit
@@ -524,12 +337,21 @@ private fun AdminCatalogManagerTab(
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(track.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${track.artistName} • ${track.genre}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            "${track.artistName} • ${track.region.ifBlank { "Global" }} • ${track.language.ifBlank { "English" }}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Text(
                             text = "${if (isPublished) "PUBLISHED" else track.status} • ${track.playsCount} plays • ${if (track.downloadAllowed) "Downloadable" else "Stream Only"}",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isPublished) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
                         )
+                    }
+                    IconButton(onClick = { onPlayTrack(track) }) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Play track", tint = MaterialTheme.colorScheme.primary)
                     }
                     IconButton(onClick = { editingTrack = track }) {
                         Icon(Icons.Default.Edit, contentDescription = "Edit track")

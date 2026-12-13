@@ -112,6 +112,11 @@ test("Profiles: owner create/update works; self-verify, ghost fields, and cross-
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
 
+  // Owner can get/observe their own profile document even before initial creation
+  await assertSucceeds(aliceDb.collection("profiles").doc(ALICE_UID).get());
+  // Another user cannot probe a non-existent profile document
+  await assertFails(bobDb.collection("profiles").doc(ALICE_UID).get());
+
   // Reject self-verification on create
   await assertFails(
     aliceDb.collection("profiles").doc(ALICE_UID).set({

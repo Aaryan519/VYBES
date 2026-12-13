@@ -31,6 +31,7 @@ import com.example.data.model.VybesTrack
 import com.example.music.playback.AudioContainerFormat
 import com.example.music.playback.AudioProcessingPipeline
 import com.example.music.playback.AudioUploadValidationResult as PipelineAudioValidationResult
+import com.example.music.provider.StreamSecurityGuard
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -575,7 +576,9 @@ class VybesMusicRepository(
             audioUrl = audioUrl,
             copyrightOwner = copyrightOwner,
             rightsAttested = rightsAttested,
-            licenseType = licenseType
+            licenseType = licenseType,
+            hlsManifestUrl = hlsManifestUrl,
+            artworkUrl = artworkUrl
         )
         if (validationError != null) return Result.failure(IllegalArgumentException(validationError))
         val normIsrc = DdexErnParser.normalizeIsrc(isrc)
@@ -690,6 +693,164 @@ class VybesMusicRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, ref.path)
             Result.failure(e)
+        }
+    }
+
+    data class BulkSubmitSummary(
+        val uploadedCount: Int,
+        val failedCount: Int,
+        val lastError: String? = null
+    )
+
+    /**
+     * Publishes large catalogs (e.g. 500–1,000 songs) in chunked Firestore WriteBatch commits
+     * (50 tracks per batch) with strict per-track validation and real-time progress reporting.
+     */
+    suspend fun bulkSubmitTrackReleases(
+        requests: List<com.example.music.ui.WorldwideTrackUploadRequest>,
+        isAdminCaller: Boolean = false,
+        chunkSize: Int = 50,
+        onProgress: (uploaded: Int, failed: Int, batchIndex: Int, totalBatches: Int, status: String) -> Unit = { _, _, _, _, _ -> }
+    ): Result<BulkSubmitSummary> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        if (!verifyAdminAuthorization(isAdminCaller)) {
+            return Result.failure(SecurityException("Unauthorized: Only VYBES administrators can bulk upload music tracks."))
+        }
+        if (requests.isEmpty()) {
+            return Result.failure(IllegalArgumentException("No valid tracks to upload."))
+        }
+        val safeChunkSize = chunkSize.coerceIn(1, 200)
+        val chunks = requests.chunked(safeChunkSize)
+        val todayDate = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        var uploaded = 0
+        var failed = 0
+        var lastError: String? = null
+
+        for ((batchIdx, chunk) in chunks.withIndex()) {
+            val batch = db.batch()
+            var stagedInBatch = 0
+            for (req in chunk) {
+                val copyrightOwner = req.copyrightOwner.trim().ifBlank { req.artistName.trim() }
+                val validationError = validateTrackSubmissionInput(
+                    title = req.title,
+                    audioUrl = req.audioUrl,
+                    copyrightOwner = copyrightOwner,
+                    rightsAttested = req.rightsAttested,
+                    licenseType = req.licenseType,
+                    hlsManifestUrl = req.hlsManifestUrl,
+                    artworkUrl = req.artworkUrl
+                )
+                val normIsrc = DdexErnParser.normalizeIsrc(req.isrc)
+                val invalidIsrc = normIsrc.isNotEmpty() && !DdexErnParser.isValidIsrc(normIsrc)
+                if (validationError != null || invalidIsrc || req.artistName.trim().isBlank()) {
+                    failed++
+                    lastError = validationError ?: if (invalidIsrc) "Invalid ISRC ($normIsrc)" else "Missing artist name"
+                    continue
+                }
+
+                val effectiveReleaseDate = req.releaseDate.trim().ifBlank { todayDate }
+                val releaseEpoch = DdexErnParser.parseReleaseTimestampEpochMs(effectiveReleaseDate, "UTC")
+                val safeTerritories = req.authorizedTerritories.map { it.trim().uppercase() }
+                    .filter { it.isNotBlank() }
+                    .ifEmpty { listOf("GLOBAL") }
+                    .take(50)
+                val targetStatus = when {
+                    !req.publishImmediately -> "UNPUBLISHED"
+                    releaseEpoch > System.currentTimeMillis() -> "SCHEDULED"
+                    else -> "APPROVED"
+                }
+                val artistSlug = req.artistName.trim().lowercase()
+                    .replace(Regex("[^a-z0-9]+"), "_")
+                    .trim('_')
+                    .take(48)
+                    .ifBlank { uid }
+                val effectiveDurationMs = req.durationMs.coerceIn(5_000L, 3_600_000L)
+                val hasLyrics = req.lyricsLrc.isNotBlank() || req.lyricsPlain.isNotBlank()
+                val translations = if (req.translationLang.isNotBlank() && req.translationText.isNotBlank()) {
+                    mapOf(req.translationLang.trim() to req.translationText.trim())
+                } else emptyMap()
+
+                val ref = db.collection("music_tracks").document()
+                val payload = mapOf(
+                    "title" to req.title.trim().take(120),
+                    "artistId" to "vybes_artist_$artistSlug",
+                    "artistName" to req.artistName.trim().take(60),
+                    "featuredArtists" to req.featuredArtists.map { it.trim() }.filter { it.isNotBlank() }.take(10),
+                    "albumTitle" to req.albumTitle.trim().take(100).ifBlank { "Single" },
+                    "artworkUrl" to req.artworkUrl.trim().take(120000).ifBlank { null },
+                    "audioUrl" to req.audioUrl.trim().take(1000),
+                    "durationMs" to effectiveDurationMs,
+                    "genre" to req.genre.trim().take(40).ifBlank { "Pop" },
+                    "mood" to req.mood.trim().take(40).ifBlank { "Upbeat" },
+                    "region" to req.region.trim().take(60).ifBlank { "Global" },
+                    "country" to req.country.trim().take(60).ifBlank { req.region.trim().take(60).ifBlank { "Global" } },
+                    "language" to req.language.trim().take(40).ifBlank { "English" },
+                    "category" to req.category.trim().uppercase().take(32).ifBlank { "SINGLE" },
+                    "isrc" to normIsrc.ifBlank { null },
+                    "explicit" to req.explicit,
+                    "audioQuality" to "AUTO",
+                    "availableQualities" to listOf("AUTO", "LOW_64", "STANDARD_128", "HIGH_256", "ORIGINAL"),
+                    "authorizedTerritories" to safeTerritories,
+                    "releaseTimestampEpochMs" to releaseEpoch,
+                    "releaseTimezone" to "UTC",
+                    "streamingAllowed" to true,
+                    "downloadAllowed" to req.downloadAllowed,
+                    "takedownActive" to false,
+                    "hlsManifestUrl" to req.hlsManifestUrl.trim().take(1000).ifBlank { null },
+                    "sourceFormat" to "MP3",
+                    "sourceBitrateKbps" to 256,
+                    "lyricsLrc" to if (hasLyrics) req.lyricsLrc.trim().take(16000).ifBlank { null } else null,
+                    "lyricsPlain" to if (hasLyrics) req.lyricsPlain.trim().take(16000).ifBlank { null } else null,
+                    "lyricsTranslations" to if (hasLyrics && translations.isNotEmpty()) translations else null,
+                    "lyricsAuthorized" to hasLyrics,
+                    "licenseType" to req.licenseType,
+                    "copyrightOwner" to copyrightOwner.take(120),
+                    "rightsVerified" to req.rightsAttested,
+                    "status" to targetStatus,
+                    "playsCount" to 0L,
+                    "likesCount" to 0L,
+                    "uploaderUid" to uid,
+                    "releaseDate" to effectiveReleaseDate.take(32),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                batch.set(ref, payload)
+                stagedInBatch++
+            }
+
+            if (stagedInBatch > 0) {
+                try {
+                    batch.commit().await()
+                    uploaded += stagedInBatch
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    handleFirestoreError(e, OperationType.CREATE, "music_tracks")
+                    failed += stagedInBatch
+                    lastError = e.localizedMessage ?: "Batch ${batchIdx + 1} failed to commit"
+                }
+            }
+            onProgress(
+                uploaded,
+                failed,
+                batchIdx + 1,
+                chunks.size,
+                "Batch ${batchIdx + 1} of ${chunks.size} • $uploaded published"
+            )
+        }
+
+        if (uploaded > 0) {
+            recordAdminAuditLog(
+                action = "BULK_TRACKS_UPLOADED",
+                targetType = "TRACK",
+                targetId = "batch_${System.currentTimeMillis()}",
+                summary = "Admin bulk-uploaded $uploaded worldwide tracks ($failed failed across ${chunks.size} batches)"
+            )
+        }
+        return if (uploaded == 0 && lastError != null) {
+            Result.failure(IllegalStateException(lastError))
+        } else {
+            Result.success(BulkSubmitSummary(uploadedCount = uploaded, failedCount = failed, lastError = lastError))
         }
     }
 
@@ -1580,16 +1741,35 @@ class VybesMusicRepository(
             audioUrl: String,
             copyrightOwner: String,
             rightsAttested: Boolean,
-            licenseType: String
+            licenseType: String,
+            hlsManifestUrl: String = "",
+            artworkUrl: String = ""
         ): String? {
             if (title.trim().length < 2) return "Track title must be at least 2 characters."
             if (!rightsAttested) return "You must confirm copyright ownership or valid licensing rights before publishing."
             if (copyrightOwner.trim().length < 2) return "Copyright owner / rights holder name is required."
             if (!ALLOWED_LICENSES.contains(licenseType)) return "Select a valid music license type."
             val cleanUrl = audioUrl.trim()
-            val validStream = cleanUrl.startsWith("content://") ||
-                (cleanUrl.startsWith("https://") && MediaUtils.isSafeExternalUrl(cleanUrl))
-            if (!validStream) return "Audio source must be a selected local audio file or a valid HTTPS streaming URL."
+            val streamCheck = StreamSecurityGuard.validateStreamUrl(cleanUrl)
+            val validStream = streamCheck.valid && (cleanUrl.startsWith("content://") || cleanUrl.startsWith("https://"))
+            if (!validStream) {
+                return streamCheck.reason ?: "Audio source must be a selected local audio file or a valid HTTPS streaming URL."
+            }
+            val cleanHls = hlsManifestUrl.trim()
+            if (cleanHls.isNotEmpty()) {
+                val hlsCheck = StreamSecurityGuard.validateStreamUrl(cleanHls)
+                if (!hlsCheck.valid || !cleanHls.startsWith("https://")) {
+                    return hlsCheck.reason ?: "Adaptive HLS manifest URL must be a valid HTTPS URL."
+                }
+            }
+            val cleanArt = artworkUrl.trim()
+            if (cleanArt.isNotEmpty()) {
+                val validArt = (cleanArt.startsWith("https://") && MediaUtils.isSafeExternalUrl(cleanArt)) ||
+                    MediaUtils.isAllowedRasterDataUri(cleanArt)
+                if (!validArt) {
+                    return "Cover artwork must be a valid HTTPS URL or selected image."
+                }
+            }
             return null
         }
     }

@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -128,6 +129,7 @@ fun ProfileScreen(
     val scope = rememberCoroutineScope()
 
     val myProfile by viewModel.myProfile.collectAsStateWithLifecycle()
+    val profileSyncError by viewModel.profileSyncError.collectAsStateWithLifecycle()
     val privateSettings by viewModel.privateSettings.collectAsStateWithLifecycle()
     val profilesState by viewModel.profilesState.collectAsStateWithLifecycle()
     val postsState by viewModel.postsState.collectAsStateWithLifecycle()
@@ -153,7 +155,7 @@ fun ProfileScreen(
 
     val allProfiles = (profilesState as? UiState.Success)?.data ?: emptyList()
     val profile: UserProfile? = if (isOwnProfile) {
-        myProfile
+        myProfile ?: allProfiles.firstOrNull { it.userId == effectiveUid }
     } else {
         allProfiles.firstOrNull { it.userId == effectiveUid }
     }
@@ -351,10 +353,24 @@ fun ProfileScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (profileSyncError == null) {
+                        CircularProgressIndicator(
+                            color = NeonPurple,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
                     VybesEmptyState(
-                        title = "Loading Profile",
-                        subtitle = "Syncing profile details from Vybes Cloud…"
+                        title = if (profileSyncError != null) "Profile Sync Issue" else "Loading Profile",
+                        subtitle = profileSyncError ?: "Syncing profile details from Vybes Cloud…"
                     )
+                    if (isOwnProfile) {
+                        Button(
+                            onClick = { viewModel.retryProfileSync() },
+                            modifier = Modifier.testTag("retry_profile_sync_button")
+                        ) {
+                            Text("Retry Sync")
+                        }
+                    }
                     if (onBack != null) {
                         OutlinedButton(onClick = onBack) { Text("Go Back") }
                     }

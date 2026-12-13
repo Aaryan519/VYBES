@@ -442,20 +442,27 @@ void main() {
     expect(res.headers['x-frame-options'], 'DENY');
   });
 
-  test('Firebase RS256 auth rejects missing, expired, wrong-project, and tampered tokens', () async {
+  test('Firebase RS256 auth rejects missing, expired, wrong-project, and tampered tokens with safe codes', () async {
     // Missing auth
     final r1 = await handler(Request('GET', Uri.parse('http://localhost/v1/home')));
     expect(r1.statusCode, 401);
+    expect(r1.headers['www-authenticate'], contains('Bearer'));
+    final b1 = jsonDecode(await r1.readAsString()) as Map<String, dynamic>;
+    expect(b1['code'], 'missing_bearer_header');
 
     // Expired token
     final expired = _mintFirebaseJwt(privateKey: privateKey, expOffsetSec: -120);
     final r2 = await handler(Request('GET', Uri.parse('http://localhost/v1/home'), headers: authHeaders(expired)));
     expect(r2.statusCode, 401);
+    final b2 = jsonDecode(await r2.readAsString()) as Map<String, dynamic>;
+    expect(b2['code'], 'token_expired');
 
     // Wrong project audience/issuer
     final wrongProj = _mintFirebaseJwt(privateKey: privateKey, projectId: 'other-firebase-project');
     final r3 = await handler(Request('GET', Uri.parse('http://localhost/v1/home'), headers: authHeaders(wrongProj)));
     expect(r3.statusCode, 401);
+    final b3 = jsonDecode(await r3.readAsString()) as Map<String, dynamic>;
+    expect(b3['code'], 'project_mismatch');
 
     // Tampered payload with original signature
     final parts = validToken.split('.');
@@ -471,6 +478,15 @@ void main() {
     final tampered = '${parts[0]}.$tamperedPayload.${parts[2]}';
     final r4 = await handler(Request('GET', Uri.parse('http://localhost/v1/home'), headers: authHeaders(tampered)));
     expect(r4.statusCode, 401);
+    final b4 = jsonDecode(await r4.readAsString()) as Map<String, dynamic>;
+    expect(b4['code'], 'signature_invalid');
+
+    // Valid token with RFC 6750 lowercase 'bearer' scheme and +180s iat skew succeeds
+    final skewedToken = _mintFirebaseJwt(privateKey: privateKey, iatOffsetSec: 180);
+    final okSkew = await handler(
+      Request('GET', Uri.parse('http://localhost/health'), headers: {'authorization': 'bearer $skewedToken'}),
+    );
+    expect(okSkew.statusCode, 200);
 
     // Valid Firebase ID token succeeds on /health and echoes authenticatedUid
     final ok = await handler(Request('GET', Uri.parse('http://localhost/health'), headers: authHeaders()));

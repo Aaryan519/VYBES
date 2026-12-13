@@ -33,10 +33,11 @@ object VybesOriginalsCatalog {
     val COUNTRIES: List<String> = regions
 
     val languages: List<String> = listOf(
-        "All", "English", "Hindi", "Punjabi", "Tamil", "Telugu", "Malayalam",
-        "Kannada", "Bengali", "Marathi", "Gujarati", "Urdu", "Korean",
-        "Japanese", "Spanish", "French", "Arabic", "Mandarin", "German",
-        "Italian", "Portuguese", "Swahili", "Instrumental"
+        "All", "Hindi", "Punjabi", "Tamil", "Telugu", "Malayalam",
+        "Kannada", "Bengali", "Marathi", "Gujarati", "Bhojpuri", "Haryanvi",
+        "Odia", "Assamese", "Rajasthani", "Urdu", "Devotional", "English",
+        "Korean", "Japanese", "Spanish", "French", "Arabic", "Mandarin",
+        "German", "Italian", "Portuguese", "Swahili", "Instrumental"
     )
     val LANGUAGES: List<String> = languages
 
@@ -47,8 +48,19 @@ object VybesOriginalsCatalog {
     val CATEGORIES: List<String> = categories
 
     val territories: List<MusicTerritory> = listOf(
-        MusicTerritory("GLOBAL", "GLOBAL", "Global", listOf("English"), "UTC", true),
-        MusicTerritory("IN", "IN", "India", listOf("Hindi", "English", "Punjabi", "Tamil", "Telugu"), "Asia/Kolkata", true),
+        MusicTerritory("GLOBAL", "GLOBAL", "Global", listOf("English", "Hindi"), "UTC", true),
+        MusicTerritory(
+            "IN",
+            "IN",
+            "India",
+            listOf(
+                "Hindi", "Punjabi", "Tamil", "Telugu", "Malayalam", "Kannada",
+                "Bengali", "Marathi", "Gujarati", "Bhojpuri", "Haryanvi",
+                "Odia", "Assamese", "Rajasthani", "Urdu", "Devotional", "English"
+            ),
+            "Asia/Kolkata",
+            true
+        ),
         MusicTerritory("US", "US", "United States", listOf("English", "Spanish"), "America/New_York", true),
         MusicTerritory("GB", "GB", "United Kingdom", listOf("English"), "Europe/London", true),
         MusicTerritory("KR", "KR", "South Korea", listOf("Korean", "English"), "Asia/Seoul", true),
@@ -201,7 +213,7 @@ object VybesOriginalsCatalog {
             monthlyListeners = 29400L,
             totalPlays = 98700L
         )
-    )
+    ) + com.example.music.provider.IndianMusicLanguageHub.indianOriginalArtists
 
     val albums: List<MusicAlbum> = listOf(
         MusicAlbum(
@@ -1064,5 +1076,5 @@ object VybesOriginalsCatalog {
             recordLabel = it.recordLabel.ifBlank { "VYBES Originals Records" },
             downloadAllowed = true
         )
-    }
+    } + com.example.music.provider.IndianMusicLanguageHub.indianOriginalTracks
 }

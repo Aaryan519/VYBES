@@ -83,25 +83,26 @@ import com.example.music.playback.AudioUploadValidationResult
 import com.example.music.playback.MusicPlayerController
 import com.example.music.playback.MusicPlayerState
 import com.example.music.provider.AudiusMusicProvider
+import com.example.music.provider.DeezerGlobalCatalogProvider
+import com.example.music.provider.FreeToUseMusicProvider
+import com.example.music.provider.GeniusMusicProvider
 import com.example.music.provider.InternetArchiveMusicProvider
+import com.example.music.provider.ItunesGlobalCatalogProvider
 import com.example.music.provider.JamendoMusicProvider
-import com.example.music.provider.MusicPodcastDetails
-import com.example.music.provider.MusicPodcastShow
-import com.example.music.provider.MusicRadioStation
-import com.example.music.provider.OfficialYouTubeProvider
 import com.example.music.provider.OwnerCatalogProvider
 import com.example.music.provider.ProviderArtistDiscography
 import com.example.music.provider.ProviderDescriptor
 import com.example.music.provider.ProviderHomeBundle
 import com.example.music.provider.ProviderLyricsPayload
-import com.example.music.provider.SaavnPlayProvider
 import com.example.music.provider.StreamSecurityGuard
 import com.example.music.provider.UnifiedMusicSearchEngine
 import com.example.music.provider.UnifiedSearchSnapshot
+import com.example.music.provider.YouTubeHandoffGuard
 import com.example.music.recommendation.ListenerSignals
 import com.example.music.recommendation.MusicDiscoveryBundle
 import com.example.music.recommendation.MusicRecommendationEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -114,8 +115,11 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -192,15 +196,19 @@ class VybesMainViewModel(
         cloudArtistsProvider = { cloudArtists.value },
         cloudAlbumsProvider = { cloudAlbums.value }
     )
-    val saavnPlayProvider = SaavnPlayProvider()
+    val itunesGlobalProvider = ItunesGlobalCatalogProvider()
+    val deezerGlobalProvider = DeezerGlobalCatalogProvider()
+    val geniusOfficialProvider = GeniusMusicProvider()
     val musicSearchEngine = UnifiedMusicSearchEngine(
         providers = listOf(
             ownerProvider,
+            FreeToUseMusicProvider(),
             AudiusMusicProvider(),
-            InternetArchiveMusicProvider(),
             JamendoMusicProvider(),
-            OfficialYouTubeProvider(),
-            saavnPlayProvider
+            InternetArchiveMusicProvider(),
+            itunesGlobalProvider,
+            deezerGlobalProvider,
+            geniusOfficialProvider
         )
     )
 
@@ -270,12 +278,60 @@ class VybesMainViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
-    val myProfile: StateFlow<UserProfile?> = repo.observeMyProfile(currentUserId)
-        .catch { error -> error.unwrapFirestoreError(); emit(null) }
+    private val _profileSyncTrigger = MutableStateFlow(0)
+    private val _profileSyncError = MutableStateFlow<String?>(null)
+    val profileSyncError: StateFlow<String?> = _profileSyncError.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val myProfile: StateFlow<UserProfile?> = _profileSyncTrigger
+        .flatMapLatest {
+            repo.observeMyProfile(currentUserId)
+                .onEach { profile ->
+                    if (profile != null) {
+                        _profileSyncError.value = null
+                    }
+                }
+                .retryWhen { cause, attempt ->
+                    val root = cause.unwrapFirestoreError()
+                    val stillSignedIn = Firebase.auth.currentUser?.uid == currentUserId
+                    if (stillSignedIn && attempt < 3L) {
+                        Log.w(TAG, "Retrying myProfile listener (attempt ${attempt + 1})", root)
+                        delay(800L * (attempt + 1))
+                        true
+                    } else {
+                        if (stillSignedIn) {
+                            _profileSyncError.value = root.localizedMessage ?: "Unable to sync profile from Vybes Cloud."
+                        }
+                        false
+                    }
+                }
+                .catch { error ->
+                    val root = error.unwrapFirestoreError()
+                    if (Firebase.auth.currentUser?.uid == currentUserId) {
+                        _profileSyncError.value = root.localizedMessage ?: "Unable to sync profile from Vybes Cloud."
+                    }
+                    emit(null)
+                }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
 
-    val privateSettings: StateFlow<UserPrivateSettings?> = repo.observePrivateSettings(currentUserId)
-        .catch { error -> error.unwrapFirestoreError(); emit(null) }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val privateSettings: StateFlow<UserPrivateSettings?> = _profileSyncTrigger
+        .flatMapLatest {
+            repo.observePrivateSettings(currentUserId)
+                .retryWhen { cause, attempt ->
+                    val root = cause.unwrapFirestoreError()
+                    val stillSignedIn = Firebase.auth.currentUser?.uid == currentUserId
+                    if (stillSignedIn && attempt < 3L) {
+                        Log.w(TAG, "Retrying privateSettings listener (attempt ${attempt + 1})", root)
+                        delay(800L * (attempt + 1))
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .catch { error -> error.unwrapFirestoreError(); emit(null) }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
 
     val postsState: StateFlow<UiState<List<VybesPost>>> = repo.observeActivePosts().toUiState("feed")
@@ -342,20 +398,17 @@ class VybesMainViewModel(
     private val _liveCatalogAlbums = MutableStateFlow<List<MusicAlbum>>(emptyList())
     private val _featuredPlaylists = MutableStateFlow<List<VybesPlaylist>>(emptyList())
     val featuredPlaylists: StateFlow<List<VybesPlaylist>> = _featuredPlaylists.asStateFlow()
-    private val _radioStations = MutableStateFlow<List<MusicRadioStation>>(emptyList())
-    val radioStations: StateFlow<List<MusicRadioStation>> = _radioStations.asStateFlow()
-    private val _podcastShows = MutableStateFlow<List<MusicPodcastShow>>(emptyList())
-    val podcastShows: StateFlow<List<MusicPodcastShow>> = _podcastShows.asStateFlow()
-    private val _saavnHomeBundle = MutableStateFlow(ProviderHomeBundle(providerId = SaavnPlayProvider.PROVIDER_ID))
-    val saavnHomeBundle: StateFlow<ProviderHomeBundle> = _saavnHomeBundle.asStateFlow()
+    private val _globalChartsBundle = MutableStateFlow(ProviderHomeBundle(providerId = DeezerGlobalCatalogProvider.PROVIDER_ID))
+    val globalChartsBundle: StateFlow<ProviderHomeBundle> = _globalChartsBundle.asStateFlow()
+    private val _selectedIndianLanguage = MutableStateFlow(com.example.music.provider.IndianMusicLanguageHub.ALL_ID)
+    val selectedIndianLanguage: StateFlow<String> = _selectedIndianLanguage.asStateFlow()
+    private val _indianLanguageShelves = MutableStateFlow<Map<String, ProviderHomeBundle>>(emptyMap())
+    val indianLanguageShelves: StateFlow<Map<String, ProviderHomeBundle>> = _indianLanguageShelves.asStateFlow()
+    private val _isLoadingLanguageShelf = MutableStateFlow(false)
+    val isLoadingLanguageShelf: StateFlow<Boolean> = _isLoadingLanguageShelf.asStateFlow()
+    private var languageShelfJob: Job? = null
     private val _activeArtistDiscography = MutableStateFlow<ProviderArtistDiscography?>(null)
     val activeArtistDiscography: StateFlow<ProviderArtistDiscography?> = _activeArtistDiscography.asStateFlow()
-    private val _artistPaginationLoading = MutableStateFlow(false)
-    val artistPaginationLoading: StateFlow<Boolean> = _artistPaginationLoading.asStateFlow()
-    private val _activePodcastDetails = MutableStateFlow<MusicPodcastDetails?>(null)
-    val activePodcastDetails: StateFlow<MusicPodcastDetails?> = _activePodcastDetails.asStateFlow()
-    private val _podcastDetailsLoading = MutableStateFlow(false)
-    val podcastDetailsLoading: StateFlow<Boolean> = _podcastDetailsLoading.asStateFlow()
     private val _authorizedMatchBusy = MutableStateFlow(false)
     val authorizedMatchBusy: StateFlow<Boolean> = _authorizedMatchBusy.asStateFlow()
 
@@ -652,7 +705,7 @@ class VybesMainViewModel(
 
     init {
         viewModelScope.launch {
-            repo.ensureUserInitialized()
+            ensureUserInitializedWithRetry()
             val owner = repo.isAppOwner()
             _isAppOwner.value = owner
             val role = repo.getUserAdminRole(currentUserId)
@@ -708,6 +761,32 @@ class VybesMainViewModel(
         }
     }
 
+    private suspend fun ensureUserInitializedWithRetry() {
+        var lastError: Throwable? = null
+        repeat(3) { attempt ->
+            val res = repo.ensureUserInitialized()
+            if (res.isSuccess) {
+                _profileSyncError.value = null
+                return
+            }
+            lastError = res.exceptionOrNull()
+            if (attempt < 2) {
+                delay(700L * (attempt + 1))
+            }
+        }
+        if (lastError != null && myProfile.value == null) {
+            _profileSyncError.value = lastError?.localizedMessage ?: "Unable to sync profile from Vybes Cloud."
+        }
+    }
+
+    fun retryProfileSync() {
+        viewModelScope.launch {
+            _profileSyncError.value = null
+            ensureUserInitializedWithRetry()
+            _profileSyncTrigger.update { it + 1 }
+        }
+    }
+
     private data class CallContextInputs(
         val profile: UserProfile?,
         val profiles: List<UserProfile>,
@@ -742,37 +821,32 @@ class VybesMainViewModel(
                     _liveCatalogArtists.update { existing -> (derivedArtists + existing).distinctBy { it.name.lowercase() } }
                 }
 
-                // Hydrate rich Home / Launch data (trending, popular, new releases, charts, featured playlists,
-                // recommended albums, popular artists, radio stations, podcasts) from the single Firebase-authenticated
-                // saavn_play 1.2.0 Dart backend when configured.
-                if (saavnPlayProvider.isConfigured()) {
-                    val home = saavnPlayProvider.fetchHomeBundle(forceRefresh = forceRefresh)
-                    _saavnHomeBundle.value = home
-                    if (home.featuredPlaylists.isNotEmpty()) {
-                        _featuredPlaylists.value = home.featuredPlaylists
+                // Hydrate live worldwide top charts AND live multi-language India Top Hits in parallel
+                val charts = deezerGlobalProvider.fetchGlobalChartsBundle(limit = 15)
+                if (charts.trendingSongs.isNotEmpty() || charts.popularArtists.isNotEmpty() || charts.featuredPlaylists.isNotEmpty()) {
+                    _globalChartsBundle.value = charts
+                    if (charts.featuredPlaylists.isNotEmpty()) {
+                        _featuredPlaylists.value = charts.featuredPlaylists
                     }
-                    if (home.radioStations.isNotEmpty()) {
-                        _radioStations.value = home.radioStations
+                    if (charts.newReleases.isNotEmpty()) {
+                        _liveCatalogAlbums.update { existing -> (charts.newReleases + existing).distinctBy { it.id } }
                     }
-                    if (home.podcasts.isNotEmpty()) {
-                        _podcastShows.value = home.podcasts
-                    }
-                    val homeAlbums = (home.newReleases + home.recommendedAlbums).distinctBy { it.id }
-                    if (homeAlbums.isNotEmpty()) {
-                        _liveCatalogAlbums.update { existing -> (homeAlbums + existing).distinctBy { it.id } }
-                    }
-                    if (home.popularArtists.isNotEmpty()) {
+                    if (charts.popularArtists.isNotEmpty()) {
                         _liveCatalogArtists.update { existing ->
-                            (home.popularArtists + existing).distinctBy { it.name.lowercase() }
+                            (charts.popularArtists + existing).distinctBy { it.name.lowercase() }
                         }
                     }
-                    val homePlayable = (home.trendingSongs + home.popularSongs)
-                        .filter { it.playable }
-                        .map { it.track }
-                        .distinctBy { it.id }
-                    if (homePlayable.isNotEmpty()) {
-                        homePlayable.forEach { discoveredTracksCache[it.id] = it }
-                        _liveCatalogTracks.update { existing -> (homePlayable + existing).distinctBy { it.id } }
+                }
+
+                val indiaCharts = itunesGlobalProvider.fetchIndiaTopChartsBundle(limit = 20)
+                if (indiaCharts.trendingSongs.isNotEmpty()) {
+                    _indianLanguageShelves.update { current ->
+                        current + (com.example.music.provider.IndianMusicLanguageHub.ALL_ID to indiaCharts)
+                    }
+                    if (indiaCharts.popularArtists.isNotEmpty()) {
+                        _liveCatalogArtists.update { existing ->
+                            (indiaCharts.popularArtists + existing).distinctBy { it.name.lowercase() }
+                        }
                     }
                 }
             } finally {
@@ -781,86 +855,79 @@ class VybesMainViewModel(
         }
     }
 
-    fun playRadioStation(station: MusicRadioStation) {
-        viewModelScope.launch {
-            val stationTracks = saavnPlayProvider.fetchRadioStationTracks(station.id, limit = 20)
-            if (stationTracks.isEmpty()) {
-                showMessage("Radio station \"${station.name}\" returned no tracks right now.")
-                return@launch
-            }
-            val playable = stationTracks.filter { it.playable }.map { it.track }
-            if (playable.isNotEmpty()) {
-                playable.forEach { discoveredTracksCache[it.id] = it }
-                _liveCatalogTracks.update { existing -> (playable + existing).distinctBy { it.id } }
-                playQueueInVybes(playable, startIndex = 0)
-            } else {
-                val reason = stationTracks.firstOrNull()?.unavailabilityReason
-                    ?: "Licensed playback authorization is required to stream radio station \"${station.name}\"."
-                showMessage(reason)
-            }
-        }
-    }
-
-    fun createAndPlayRadioStation(name: String, language: String = "hindi") {
-        val cleanName = name.trim()
-        if (cleanName.length < 2) {
-            showMessage("Enter a radio mood or station name.")
+    /**
+     * Switches the active Indian language hub on VYBES Music Home and dynamically loads live
+     * songs, artists, and albums for that language (cached per language for instant switching).
+     */
+    fun selectIndianLanguage(languageId: String, forceRefresh: Boolean = false) {
+        val profile = com.example.music.provider.IndianMusicLanguageHub.findById(languageId)
+        _selectedIndianLanguage.value = profile.id
+        if (!forceRefresh && _indianLanguageShelves.value[profile.id]?.trendingSongs?.isNotEmpty() == true) {
             return
         }
-        viewModelScope.launch {
-            if (!saavnPlayProvider.isConfigured()) {
-                // Fall back cleanly to creating a mood-matched authorized playable queue from VYBES catalog
-                val snap = musicSearchEngine.searchAll(cleanName, localPlaylists = myPlaylists.value, limitPerProvider = 12)
-                val playable = snap.combinedSongs.filter { it.playable }.map { it.track }
-                if (playable.isNotEmpty()) {
-                    playable.forEach { discoveredTracksCache[it.id] = it }
-                    playQueueInVybes(playable, startIndex = 0)
-                    showMessage("Started \"$cleanName\" radio mix (${playable.size} authorized tracks)")
-                } else {
-                    showMessage("Configure VYBES_MUSIC_BACKEND_URL or try another mood to start radio.")
-                }
-                return@launch
-            }
-            val created = saavnPlayProvider.createRadioStation(name = cleanName, language = language)
-            if (created == null) {
-                showMessage("Could not start radio station \"$cleanName\" right now.")
-                return@launch
-            }
-            val (station, stationTracks) = created
-            _radioStations.update { existing -> (listOf(station) + existing).distinctBy { it.id } }
-            val playable = stationTracks.filter { it.playable }.map { it.track }
-            if (playable.isNotEmpty()) {
-                playable.forEach { discoveredTracksCache[it.id] = it }
-                _liveCatalogTracks.update { existing -> (playable + existing).distinctBy { it.id } }
-                playQueueInVybes(playable, startIndex = 0)
-            } else {
-                showMessage("Station \"${station.name}\" created (${stationTracks.size} catalog tracks — licensed agreement required to stream directly).")
-            }
-        }
-    }
-
-    fun inspectPodcastShow(podcast: MusicPodcastShow) {
-        viewModelScope.launch {
-            _podcastDetailsLoading.value = true
+        languageShelfJob?.cancel()
+        languageShelfJob = viewModelScope.launch {
+            _isLoadingLanguageShelf.value = true
             try {
-                val lookupKey = podcast.token.ifBlank { podcast.id }
-                val details = if (saavnPlayProvider.isConfigured()) {
-                    saavnPlayProvider.fetchPodcastDetails(lookupKey)
+                val bundle = if (profile.id == com.example.music.provider.IndianMusicLanguageHub.ALL_ID) {
+                    itunesGlobalProvider.fetchIndiaTopChartsBundle(limit = 20)
                 } else {
-                    null
+                    val itunesShelf = itunesGlobalProvider.fetchIndianLanguageShelf(profile, limit = 20)
+                    val unifiedSnap = musicSearchEngine.searchAll(
+                        query = profile.primarySearchQuery,
+                        localPlaylists = myPlaylists.value,
+                        limitPerProvider = 12
+                    )
+                    val playableMatches = unifiedSnap.combinedSongs.filter { it.playable }.map { res ->
+                        res.copy(
+                            track = res.track.copy(
+                                language = if (res.track.language.isBlank() || res.track.language.equals("English", ignoreCase = true) || res.track.language.equals("Global", ignoreCase = true)) {
+                                    profile.id
+                                } else res.track.language,
+                                region = "India",
+                                country = "India"
+                            )
+                        )
+                    }
+                    if (playableMatches.isNotEmpty()) {
+                        playableMatches.forEach { discoveredTracksCache[it.track.id] = it.track }
+                        _liveCatalogTracks.update { existing ->
+                            (playableMatches.map { it.track } + existing).distinctBy { it.id }
+                        }
+                    }
+                    val mergedSongs = (playableMatches + itunesShelf.trendingSongs + unifiedSnap.combinedSongs)
+                        .distinctBy { "${it.track.title.lowercase().trim()}|${it.track.artistName.lowercase().trim()}" }
+                        .take(24)
+                    val mergedArtists = (itunesShelf.popularArtists + unifiedSnap.artists)
+                        .distinctBy { it.name.lowercase().trim() }
+                        .take(14)
+                    val mergedAlbums = (itunesShelf.newReleases + unifiedSnap.albums)
+                        .distinctBy { it.id }
+                        .take(12)
+                    ProviderHomeBundle(
+                        providerId = itunesGlobalProvider.providerId,
+                        trendingSongs = mergedSongs,
+                        popularArtists = mergedArtists,
+                        newReleases = mergedAlbums
+                    )
                 }
-                _activePodcastDetails.value = details ?: MusicPodcastDetails(
-                    podcast = podcast,
-                    description = "Podcast show metadata from ${podcast.providerName}."
-                )
+                if (bundle.trendingSongs.isNotEmpty() || bundle.popularArtists.isNotEmpty()) {
+                    _indianLanguageShelves.update { current -> current + (profile.id to bundle) }
+                    if (bundle.popularArtists.isNotEmpty()) {
+                        _liveCatalogArtists.update { existing ->
+                            (bundle.popularArtists + existing).distinctBy { it.name.lowercase() }
+                        }
+                    }
+                    if (bundle.newReleases.isNotEmpty()) {
+                        _liveCatalogAlbums.update { existing ->
+                            (bundle.newReleases + existing).distinctBy { it.id }
+                        }
+                    }
+                }
             } finally {
-                _podcastDetailsLoading.value = false
+                _isLoadingLanguageShelf.value = false
             }
         }
-    }
-
-    fun clearPodcastDetails() {
-        _activePodcastDetails.value = null
     }
 
     /**
@@ -895,7 +962,7 @@ class VybesMainViewModel(
                     playTrackInVybes(bestPlayable.track)
                     showMessage("Playing authorized match via ${bestPlayable.providerName}")
                 } else {
-                    showMessage("No authorized full-length match found for \"${track.title}\" right now.")
+                    showMessage("No in-app stream matched — tap Listen on YouTube to play \"${track.title}\" officially.")
                 }
             } finally {
                 _authorizedMatchBusy.value = false
@@ -903,23 +970,30 @@ class VybesMainViewModel(
         }
     }
 
+    /**
+     * Opens a legal official YouTube search/watch handoff for any global catalog track.
+     * Never scrapes or extracts raw audio streams.
+     */
+    fun openTrackInOfficialYouTube(track: VybesTrack) {
+        val url = YouTubeHandoffGuard.buildOfficialSearchUrl(track.title, track.artistName)
+        if (url.isBlank()) return
+        showMessage("Opening \"${track.title}\" on Official YouTube")
+        MediaUtils.openExternalUrl(applicationContext, url)
+    }
+
     fun fetchTrackLyricsPreview(track: VybesTrack, onLoaded: (ProviderLyricsPayload?) -> Unit) {
         viewModelScope.launch {
-            val payload = if (track.id.startsWith(SaavnPlayProvider.TRACK_ID_PREFIX) && saavnPlayProvider.isConfigured()) {
-                saavnPlayProvider.fetchLyrics(track.id)
+            val resolved = lyricsEngine.resolveLyrics(track, forceRefresh = false)
+            val payload = if (resolved.hasAnyLyrics) {
+                ProviderLyricsPayload(
+                    trackId = track.id,
+                    available = true,
+                    plainLyrics = resolved.plainText,
+                    syncedLyrics = resolved.syncedLines.joinToString("\n") { it.text },
+                    attribution = resolved.attribution
+                )
             } else {
-                val resolved = lyricsEngine.resolveLyrics(track, forceRefresh = false)
-                if (resolved.hasAnyLyrics) {
-                    ProviderLyricsPayload(
-                        trackId = track.id,
-                        available = true,
-                        plainLyrics = resolved.plainText,
-                        syncedLyrics = resolved.syncedLines.joinToString("\n") { it.text },
-                        attribution = resolved.attribution
-                    )
-                } else {
-                    null
-                }
+                null
             }
             onLoaded(payload)
         }
@@ -928,88 +1002,22 @@ class VybesMainViewModel(
     fun hydrateRemoteArtist(artist: MusicArtist) {
         viewModelScope.launch {
             _activeArtistDiscography.value = ProviderArtistDiscography(artist = artist)
-            if (artist.id.startsWith(SaavnPlayProvider.ARTIST_ID_PREFIX) && saavnPlayProvider.isConfigured()) {
-                val disc = saavnPlayProvider.fetchArtistDiscography(artist.id)
-                if (disc != null) {
-                    _activeArtistDiscography.value = disc
-                    val tracks = disc.topTracks.map { it.track }
-                    tracks.forEach { discoveredTracksCache[it.id] = it }
-                    val playable = disc.topTracks.filter { it.playable }.map { it.track }
-                    if (playable.isNotEmpty()) {
-                        _liveCatalogTracks.update { existing -> (playable + existing).distinctBy { it.id } }
-                    }
-                    val allDiscAlbums = (disc.latestReleases + disc.albums).distinctBy { it.id }
-                    if (allDiscAlbums.isNotEmpty()) {
-                        _liveCatalogAlbums.update { existing -> (allDiscAlbums + existing).distinctBy { it.id } }
-                    }
-                }
-            } else {
-                val fetched = musicSearchEngine.fetchArtistTracks(artist, limit = 25)
-                val playable = fetched.filter { it.playable }.map { it.track }
-                _activeArtistDiscography.value = ProviderArtistDiscography(
-                    artist = artist,
-                    topTracks = fetched
-                )
-                if (playable.isNotEmpty()) {
-                    playable.forEach { discoveredTracksCache[it.id] = it }
-                    _liveCatalogTracks.update { existing -> (playable + existing).distinctBy { it.id } }
-                }
-            }
-        }
-    }
-
-    fun loadMoreArtistSongs(artistId: String, nextPage: Int) {
-        if (_artistPaginationLoading.value || !artistId.startsWith(SaavnPlayProvider.ARTIST_ID_PREFIX) || !saavnPlayProvider.isConfigured()) return
-        viewModelScope.launch {
-            _artistPaginationLoading.value = true
-            try {
-                val pageTracks = saavnPlayProvider.fetchArtistSongsPage(artistId, page = nextPage)
-                if (pageTracks.isNotEmpty()) {
-                    _activeArtistDiscography.update { current ->
-                        current?.copy(
-                            topTracks = (current.topTracks + pageTracks).distinctBy { it.track.id }
-                        )
-                    }
-                    val playable = pageTracks.filter { it.playable }.map { it.track }
-                    if (playable.isNotEmpty()) {
-                        playable.forEach { discoveredTracksCache[it.id] = it }
-                        _liveCatalogTracks.update { existing -> (playable + existing).distinctBy { it.id } }
-                    }
-                } else {
-                    showMessage("No more songs available for this artist.")
-                }
-            } finally {
-                _artistPaginationLoading.value = false
-            }
-        }
-    }
-
-    fun loadMoreArtistAlbums(artistId: String, nextPage: Int) {
-        if (_artistPaginationLoading.value || !artistId.startsWith(SaavnPlayProvider.ARTIST_ID_PREFIX) || !saavnPlayProvider.isConfigured()) return
-        viewModelScope.launch {
-            _artistPaginationLoading.value = true
-            try {
-                val pageAlbums = saavnPlayProvider.fetchArtistAlbumsPage(artistId, page = nextPage)
-                if (pageAlbums.isNotEmpty()) {
-                    _activeArtistDiscography.update { current ->
-                        current?.copy(
-                            albums = (current.albums + pageAlbums).distinctBy { it.id }
-                        )
-                    }
-                    _liveCatalogAlbums.update { existing -> (pageAlbums + existing).distinctBy { it.id } }
-                } else {
-                    showMessage("No more albums available for this artist.")
-                }
-            } finally {
-                _artistPaginationLoading.value = false
+            val fetched = musicSearchEngine.fetchArtistTracks(artist, limit = 25)
+            val allTracks = fetched.map { it.track }
+            _activeArtistDiscography.value = ProviderArtistDiscography(
+                artist = artist,
+                topTracks = fetched
+            )
+            if (allTracks.isNotEmpty()) {
+                allTracks.forEach { discoveredTracksCache[it.id] = it }
+                _liveCatalogTracks.update { existing -> (allTracks + existing).distinctBy { it.id } }
             }
         }
     }
 
     fun hydrateRemoteAlbum(album: MusicAlbum) {
         viewModelScope.launch {
-            val fetched = musicSearchEngine.fetchAlbumTracks(album, limit = 25)
-                .filter { it.playable }.map { it.track }
+            val fetched = musicSearchEngine.fetchAlbumTracks(album, limit = 25).map { it.track }
             if (fetched.isNotEmpty()) {
                 fetched.forEach { discoveredTracksCache[it.id] = it }
                 _liveCatalogTracks.update { existing -> (fetched + existing).distinctBy { it.id } }
@@ -1018,14 +1026,16 @@ class VybesMainViewModel(
     }
 
     fun hydrateRemotePlaylist(playlist: VybesPlaylist) {
-        if (!playlist.id.startsWith(SaavnPlayProvider.PLAYLIST_ID_PREFIX) || !saavnPlayProvider.isConfigured()) return
         viewModelScope.launch {
-            val details = saavnPlayProvider.fetchPlaylistDetails(playlist.id) ?: return@launch
+            val details = if (playlist.id.startsWith(DeezerGlobalCatalogProvider.PLAYLIST_ID_PREFIX)) {
+                deezerGlobalProvider.fetchPlaylistDetails(playlist.id, fallbackPlaylist = playlist)
+            } else {
+                null
+            } ?: return@launch
             val tracks = details.tracks.map { it.track }
             tracks.forEach { discoveredTracksCache[it.id] = it }
-            val playable = details.tracks.filter { it.playable }.map { it.track }
-            if (playable.isNotEmpty()) {
-                _liveCatalogTracks.update { existing -> (playable + existing).distinctBy { it.id } }
+            if (tracks.isNotEmpty()) {
+                _liveCatalogTracks.update { existing -> (tracks + existing).distinctBy { it.id } }
             }
             _featuredPlaylists.update { list ->
                 val updated = list.map { if (it.id == details.playlist.id) details.playlist else it }
@@ -1099,8 +1109,13 @@ class VybesMainViewModel(
             showMessage("30-second preview tracks are disabled. Play an authorized full-length song.")
             return
         }
+        if (track.streamType == VybesTrack.STREAM_TYPE_METADATA_ONLY && !track.streamingAllowed && !track.id.startsWith("yt_track_")) {
+            openTrackInOfficialYouTube(track)
+            return
+        }
         val baseQueue = if (queue.isNotEmpty()) queue else catalogTracks.value.ifEmpty { listOf(track) }
-        val resolvedQueue = baseQueue.filter { !it.isPreviewOnly() }.ifEmpty { listOf(track) }
+        val resolvedQueue = baseQueue.filter { !it.isPreviewOnly() && (it.streamingAllowed || it.id.startsWith("yt_track_")) }
+            .ifEmpty { listOf(track) }
         audioPlayer.playTrack(track, resolvedQueue)
         recordPlaySignals(track)
     }
@@ -1182,7 +1197,7 @@ class VybesMainViewModel(
                 _unifiedSearchSnapshot.value = snap
                 _hasMoreSearchResults.value = snap.combinedSongs.size >= 12
                 _musicSearchResults.value = MusicSearchResult(
-                    tracks = snap.combinedSongs.filter { it.playable }.map { it.track },
+                    tracks = snap.combinedSongs.map { it.track },
                     artists = snap.artists,
                     albums = snap.albums,
                     playlists = snap.playlists
@@ -1209,7 +1224,7 @@ class VybesMainViewModel(
                 _unifiedSearchSnapshot.value = snap
                 _hasMoreSearchResults.value = snap.combinedSongs.size > prevCount && currentSearchLimitPerProvider < 80
                 _musicSearchResults.value = MusicSearchResult(
-                    tracks = snap.combinedSongs.filter { it.playable }.map { it.track },
+                    tracks = snap.combinedSongs.map { it.track },
                     artists = snap.artists,
                     albums = snap.albums,
                     playlists = snap.playlists
@@ -1281,19 +1296,23 @@ class VybesMainViewModel(
         _lyricsLoading.value = true
         lyricsResolveJob = viewModelScope.launch {
             try {
-                val officialDoc = musicRepo.fetchOfficialTrackLyrics(track.id)
+                val officialDocJob = async { musicRepo.fetchOfficialTrackLyrics(track.id) }
+                val geniusJob = async {
+                    if (geniusOfficialProvider.isConfigured()) {
+                        geniusOfficialProvider.fetchSongInsights(
+                            title = track.title,
+                            artistName = track.artistName,
+                            trackId = track.id
+                        )
+                    } else {
+                        null
+                    }
+                }
                 val resolved = lyricsEngine.resolveLyrics(
                     track = track,
-                    firestoreDoc = officialDoc,
-                    forceRefresh = forceRefresh,
-                    providerLyricsFetcher = { t ->
-                        if (saavnPlayProvider.isConfigured() && saavnPlayProvider.supportsTrack(t)) {
-                            saavnPlayProvider.fetchLyrics(t.id, forceRefresh = forceRefresh)
-                        } else {
-                            null
-                        }
-                    }
-                )
+                    firestoreDoc = officialDocJob.await(),
+                    forceRefresh = forceRefresh
+                ).copy(geniusInsights = geniusJob.await())
                 if (playerState.value.currentTrack?.id == track.id) {
                     _activeLyrics.value = resolved
                 }
@@ -1655,6 +1674,169 @@ class VybesMainViewModel(
             }.onFailure {
                 showMessage(it.localizedMessage ?: "Admin upload failed")
             }
+        }
+    }
+
+    fun adminUploadWorldwideTrack(
+        request: com.example.music.ui.WorldwideTrackUploadRequest,
+        onComplete: (Result<String>) -> Unit = {}
+    ) {
+        if (!_isAdmin.value || _userMusicRole.value !in setOf("OWNER", "ADMIN", "MUSIC_ADMIN")) {
+            val err = SecurityException("Admin upload authorization required (Owner, Admin, or Music Admin).")
+            showMessage(err.localizedMessage ?: "Unauthorized")
+            onComplete(Result.failure(err))
+            return
+        }
+        val translations = if (request.translationLang.isNotBlank() && request.translationText.isNotBlank()) {
+            mapOf(request.translationLang to request.translationText)
+        } else emptyMap()
+        val artistSlug = request.artistName.trim().lowercase()
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .take(48)
+            .ifBlank { currentUserId }
+        val artist = MusicArtist(
+            id = "vybes_artist_$artistSlug",
+            ownerUid = currentUserId,
+            name = request.artistName.trim(),
+            genre = request.genre,
+            country = request.country
+        )
+        viewModelScope.launch {
+            val result = musicRepo.submitTrackRelease(
+                artist = artist,
+                title = request.title,
+                albumId = "",
+                albumTitle = request.albumTitle,
+                artworkUrl = request.artworkUrl,
+                audioUrl = request.audioUrl,
+                durationMs = request.durationMs,
+                genre = request.genre,
+                mood = request.mood,
+                region = request.region,
+                lyricsLrc = request.lyricsLrc,
+                lyricsAuthorized = request.lyricsLrc.isNotBlank() || request.lyricsPlain.isNotBlank(),
+                licenseType = request.licenseType,
+                copyrightOwner = request.copyrightOwner.ifBlank { request.artistName },
+                rightsAttested = request.rightsAttested,
+                featuredArtists = request.featuredArtists,
+                country = request.country,
+                language = request.language,
+                category = request.category,
+                isrc = request.isrc,
+                explicit = request.explicit,
+                releaseDate = request.releaseDate,
+                authorizedTerritories = request.authorizedTerritories.ifEmpty { listOf("GLOBAL") },
+                publishImmediately = request.publishImmediately,
+                downloadAllowed = request.downloadAllowed,
+                lyricsPlain = request.lyricsPlain,
+                lyricsTranslations = translations,
+                processingReport = request.inspection,
+                hlsManifestUrl = request.hlsManifestUrl,
+                isAdminCaller = _isAdmin.value
+            )
+            result.onSuccess {
+                showMessage(
+                    if (request.publishImmediately) {
+                        "Published \"${request.title}\" worldwide to VYBES Music!"
+                    } else {
+                        "Saved \"${request.title}\" as draft in VYBES Music."
+                    }
+                )
+            }.onFailure {
+                showMessage(it.localizedMessage ?: "Worldwide upload failed")
+            }
+            onComplete(result)
+        }
+    }
+
+    private val _bulkUploadProgress = MutableStateFlow(com.example.music.ui.BulkUploadProgress())
+    val bulkUploadProgress: StateFlow<com.example.music.ui.BulkUploadProgress> = _bulkUploadProgress.asStateFlow()
+    private var bulkUploadJob: Job? = null
+
+    fun cancelBulkMusicUpload() {
+        bulkUploadJob?.cancel()
+        bulkUploadJob = null
+        _bulkUploadProgress.update {
+            it.copy(
+                inProgress = false,
+                statusMessage = "Bulk upload cancelled (${it.uploadedCount} already published)."
+            )
+        }
+    }
+
+    fun adminBulkUploadWorldwideTracks(
+        requests: List<com.example.music.ui.WorldwideTrackUploadRequest>,
+        onComplete: (Result<VybesMusicRepository.BulkSubmitSummary>) -> Unit = {}
+    ) {
+        if (!_isAdmin.value || _userMusicRole.value !in setOf("OWNER", "ADMIN", "MUSIC_ADMIN")) {
+            val err = SecurityException("Admin upload authorization required (Owner, Admin, or Music Admin).")
+            showMessage(err.localizedMessage ?: "Unauthorized")
+            onComplete(Result.failure(err))
+            return
+        }
+        if (requests.isEmpty()) {
+            val err = IllegalArgumentException("No valid songs ready to upload.")
+            showMessage(err.localizedMessage ?: "No valid songs")
+            onComplete(Result.failure(err))
+            return
+        }
+        bulkUploadJob?.cancel()
+        val totalBatches = (requests.size + 49) / 50
+        _bulkUploadProgress.value = com.example.music.ui.BulkUploadProgress(
+            inProgress = true,
+            totalTracks = requests.size,
+            uploadedCount = 0,
+            failedCount = 0,
+            currentBatch = 0,
+            totalBatches = totalBatches,
+            statusMessage = "Starting upload of ${requests.size} songs in $totalBatches batches…"
+        )
+        bulkUploadJob = viewModelScope.launch {
+            val result = musicRepo.bulkSubmitTrackReleases(
+                requests = requests,
+                isAdminCaller = _isAdmin.value,
+                chunkSize = 50,
+                onProgress = { uploaded, failed, batchIdx, totalB, status ->
+                    _bulkUploadProgress.value = com.example.music.ui.BulkUploadProgress(
+                        inProgress = true,
+                        totalTracks = requests.size,
+                        uploadedCount = uploaded,
+                        failedCount = failed,
+                        currentBatch = batchIdx,
+                        totalBatches = totalB,
+                        statusMessage = status
+                    )
+                }
+            )
+            result.onSuccess { summary ->
+                val doneMsg = if (summary.failedCount == 0) {
+                    "Published all ${summary.uploadedCount} songs worldwide to VYBES Music!"
+                } else {
+                    "Published ${summary.uploadedCount} songs (${summary.failedCount} failed)."
+                }
+                _bulkUploadProgress.update {
+                    it.copy(
+                        inProgress = false,
+                        uploadedCount = summary.uploadedCount,
+                        failedCount = summary.failedCount,
+                        statusMessage = doneMsg,
+                        lastError = summary.lastError
+                    )
+                }
+                showMessage(doneMsg)
+            }.onFailure { err ->
+                val errMsg = err.localizedMessage ?: "Bulk upload failed"
+                _bulkUploadProgress.update {
+                    it.copy(
+                        inProgress = false,
+                        statusMessage = errMsg,
+                        lastError = errMsg
+                    )
+                }
+                showMessage(errMsg)
+            }
+            onComplete(result)
         }
     }
 

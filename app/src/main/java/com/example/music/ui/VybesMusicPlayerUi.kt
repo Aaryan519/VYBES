@@ -102,6 +102,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -112,6 +113,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.EqualizerPreset
 import com.example.data.EqualizerState
+import com.example.data.MediaUtils
 import com.example.data.model.VybesTrack
 import com.example.music.downloads.DownloadStatus
 import com.example.music.downloads.DownloadTaskState
@@ -121,6 +123,7 @@ import com.example.music.lyrics.ResolvedMusicLyrics
 import com.example.music.playback.MusicPlayerController
 import com.example.music.playback.MusicPlayerState
 import com.example.music.playback.MusicRepeatMode
+import com.example.music.provider.GeniusSongInsights
 import kotlinx.coroutines.launch
 
 @Composable
@@ -146,20 +149,38 @@ fun MusicArtworkThumb(
             ),
         contentAlignment = Alignment.Center
     ) {
-        if (artworkUrl.startsWith("https://")) {
-            AsyncImage(
-                model = artworkUrl,
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Default.MusicNote,
-                contentDescription = contentDescription,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(size * 0.48f)
-            )
+        val decodedDataBitmap = remember(artworkUrl) {
+            if (artworkUrl.startsWith("data:image/", ignoreCase = true)) {
+                com.example.data.MediaUtils.decodeDataUriToImageBitmap(artworkUrl)
+            } else {
+                null
+            }
+        }
+        when {
+            decodedDataBitmap != null -> {
+                androidx.compose.foundation.Image(
+                    bitmap = decodedDataBitmap,
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            artworkUrl.startsWith("https://") -> {
+                AsyncImage(
+                    model = artworkUrl,
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            else -> {
+                Icon(
+                    imageVector = Icons.Default.MusicNote,
+                    contentDescription = contentDescription,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(size * 0.48f)
+                )
+            }
         }
     }
 }
@@ -1249,6 +1270,13 @@ fun SyncedLyricsPanel(
                                     .padding(vertical = 4.dp, horizontal = 6.dp)
                             )
                         }
+                        val genius = lyrics?.geniusInsights
+                        if (genius != null && genius.hasContent) {
+                            item(key = "genius_insights_synced") {
+                                Spacer(Modifier.height(12.dp))
+                                GeniusInsightsCard(insights = genius)
+                            }
+                        }
                     }
                 }
                 lyrics?.hasPlainLyrics == true -> {
@@ -1265,23 +1293,33 @@ fun SyncedLyricsPanel(
                             lineHeight = (fontSizeSp.value + 10f).sp,
                             color = MaterialTheme.colorScheme.onBackground
                         )
+                        val genius = lyrics.geniusInsights
+                        if (genius != null && genius.hasContent) {
+                            Spacer(Modifier.height(20.dp))
+                            GeniusInsightsCard(insights = genius)
+                        }
                     }
                 }
                 else -> {
+                    val genius = lyrics?.geniusInsights
                     Column(
-                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
                         Icon(Icons.Default.Lyrics, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(44.dp))
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "Lyrics Unavailable",
+                            text = if (genius != null && genius.hasContent) "Song Story & Genius Lyrics" else "Lyrics Unavailable",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = lyrics?.error ?: "No verified lyrics found for this track yet.",
+                            text = lyrics?.error ?: "No synced LRCLIB lyrics found for this track yet.",
                             style = MaterialTheme.typography.bodyMedium,
                             textAlign = TextAlign.Center,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1290,6 +1328,10 @@ fun SyncedLyricsPanel(
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedButton(onClick = onRetry) { Text("Retry") }
                             Button(onClick = { showSearchBox = true }) { Text("Search LRCLIB") }
+                        }
+                        if (genius != null && genius.hasContent) {
+                            Spacer(Modifier.height(18.dp))
+                            GeniusInsightsCard(insights = genius)
                         }
                     }
                 }
@@ -1311,6 +1353,102 @@ fun SyncedLyricsPanel(
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                 modifier = Modifier.padding(top = 2.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun GeniusInsightsCard(insights: GeniusSongInsights) {
+    val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = cs.surfaceContainerHigh,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("genius_insights_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Behind the Lyrics · Genius",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.primary
+                )
+                if (insights.releaseDate.isNotBlank()) {
+                    Text(
+                        text = insights.releaseDate,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (insights.description.isNotBlank()) {
+                Text(
+                    text = insights.description.take(420),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurface
+                )
+            }
+
+            if (insights.writers.isNotEmpty() || insights.producers.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (insights.writers.isNotEmpty()) {
+                        Text(
+                            text = "Written by: ${insights.writers.take(5).joinToString(", ")}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                    if (insights.producers.isNotEmpty()) {
+                        Text(
+                            text = "Produced by: ${insights.producers.take(5).joinToString(", ")}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (insights.annotations.isNotEmpty()) {
+                HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.6f))
+                insights.annotations.take(3).forEach { ann ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "“${ann.lyricFragment}”",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface
+                        )
+                        Text(
+                            text = ann.explanation,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (insights.geniusPageUrl.isNotBlank()) {
+                OutlinedButton(
+                    onClick = { MediaUtils.openExternalUrl(context, insights.geniusPageUrl) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("genius_open_lyrics_btn")
+                ) {
+                    Text("Open Full Lyrics on Genius", fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
     }
 }

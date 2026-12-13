@@ -35,8 +35,9 @@ import 'package:vybes_saavn_play_service/firebase_auth_verifier.dart';
 /// 6. Graceful SIGTERM/SIGINT shutdown for Cloud Run / Kubernetes containers.
 Future<void> main() async {
   final port = int.tryParse(Platform.environment['PORT'] ?? '8080') ?? 8080;
+  final rawProjectId = (Platform.environment['FIREBASE_PROJECT_ID'] ?? '').trim();
   final firebaseProjectId =
-      (Platform.environment['FIREBASE_PROJECT_ID'] ?? 'gen-lang-client-0495321550').trim();
+      rawProjectId.isNotEmpty ? rawProjectId : 'gen-lang-client-0495321550';
   final trustProxy =
       (Platform.environment['TRUST_PROXY'] ?? 'false').trim().toLowerCase() == 'true';
   final licensedPlaybackEnabled =
@@ -338,19 +339,36 @@ Middleware _firebaseAuthMiddleware(FirebaseIdTokenVerifier verifier) {
       }
 
       final authHeader = (request.headers['authorization'] ?? '').trim();
-      if (!authHeader.startsWith('Bearer ')) {
+      final bearerMatch = RegExp(r'^Bearer\s+(.+)$', caseSensitive: false).firstMatch(authHeader);
+      if (bearerMatch == null) {
+        stderr.writeln('[auth] Rejected request to /${request.url.path}: code=missing_bearer_header');
         return _jsonResponse(
-          {'error': 'Authentication required. Provide a valid VYBES Firebase ID token.'},
+          {
+            'error': 'Authentication required. Provide a valid VYBES Firebase ID token.',
+            'code': 'missing_bearer_header',
+          },
           statusCode: 401,
+          extraHeaders: const {
+            'www-authenticate': 'Bearer realm="vybes-saavn-play", error="invalid_request"',
+          },
         );
       }
 
-      final token = authHeader.substring('Bearer '.length).trim();
-      final verified = await verifier.verifyIdToken(token);
+      final token = bearerMatch.group(1)!.trim();
+      final result = await verifier.verifyIdTokenDetailed(token);
+      final verified = result.user;
       if (verified == null) {
+        final code = result.failureCode ?? 'invalid_token';
+        stderr.writeln('[auth] Rejected token on /${request.url.path}: code=$code');
         return _jsonResponse(
-          {'error': 'Invalid or expired VYBES Firebase ID token.'},
+          {
+            'error': 'Invalid or expired VYBES Firebase ID token.',
+            'code': code,
+          },
           statusCode: 401,
+          extraHeaders: const {
+            'www-authenticate': 'Bearer realm="vybes-saavn-play", error="invalid_token"',
+          },
         );
       }
 

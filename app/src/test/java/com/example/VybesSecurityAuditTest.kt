@@ -13,7 +13,7 @@ import com.example.data.MediaUtils
 import com.example.data.instagram.InstagramMigrationRepository
 import com.example.music.downloads.MusicOfflineRepository
 import com.example.music.playback.VybesMusicPlaybackService
-import com.example.music.provider.OfficialYouTubeProvider
+import com.example.music.provider.YouTubeHandoffGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -148,12 +148,17 @@ class VybesSecurityAuditTest {
     fun poc_youtubeOfficialHandoff_blocksNonYouTubeAndUnsafeUrls() {
         // Allowed official YouTube watch URLs
         assertTrue(MediaUtils.isSafeExternalUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
-        assertTrue(OfficialYouTubeProvider.isValidVideoId("dQw4w9WgXcQ"))
+        assertTrue(YouTubeHandoffGuard.isValidVideoId("dQw4w9WgXcQ"))
+
+        // Safe official search handoff URL
+        val searchUrl = YouTubeHandoffGuard.buildOfficialSearchUrl("Akhiyaan Gulaab", "Mitraz")
+        assertTrue(searchUrl.startsWith("https://www.youtube.com/results?search_query="))
+        assertTrue(MediaUtils.isSafeExternalUrl(searchUrl))
 
         // Blocked invalid / injection video IDs
-        assertFalse(OfficialYouTubeProvider.isValidVideoId("../../etc/passwd"))
-        assertFalse(OfficialYouTubeProvider.isValidVideoId("abc&list=evil"))
-        assertFalse(OfficialYouTubeProvider.isValidVideoId("short"))
+        assertFalse(YouTubeHandoffGuard.isValidVideoId("../../etc/passwd"))
+        assertFalse(YouTubeHandoffGuard.isValidVideoId("abc&list=evil"))
+        assertFalse(YouTubeHandoffGuard.isValidVideoId("short"))
     }
 
     @Test

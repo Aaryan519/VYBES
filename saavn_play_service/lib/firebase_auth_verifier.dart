@@ -19,6 +19,18 @@ class VerifiedFirebaseUser {
   });
 }
 
+/// Structured, non-sensitive verification outcome for Firebase ID tokens.
+/// Never includes raw token strings or signatures.
+class FirebaseTokenVerificationResult {
+  final VerifiedFirebaseUser? user;
+  final String? failureCode;
+
+  const FirebaseTokenVerificationResult.ok(this.user) : failureCode = null;
+  const FirebaseTokenVerificationResult.failed(this.failureCode) : user = null;
+
+  bool get isValid => user != null;
+}
+
 /// Callback fetching `kid -> PEM certificate or SPKI public key` and cache TTL in seconds.
 typedef FirebaseCertLoader = Future<FirebaseCertBundle> Function();
 
@@ -44,9 +56,9 @@ class FirebaseCertBundle {
 /// - `aud == projectId`
 /// - `iss == "https://securetoken.google.com/$projectId"`
 /// - `sub` non-empty string with length <= 128
-/// - `exp > nowSec`
-/// - `iat <= nowSec + 60`
-/// - `auth_time` (when present) <= `nowSec + 60`
+/// - `exp + 30 > nowSec` (30s grace for minor clock drift)
+/// - `iat <= nowSec + 300` (5-minute clock-skew tolerance matching Firebase Admin SDK)
+/// - `auth_time` (when present) <= `nowSec + 300`
 class FirebaseIdTokenVerifier {
   static const String googleCertsUrl =
       'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
@@ -70,25 +82,43 @@ class FirebaseIdTokenVerifier {
   /// Verifies a raw Firebase ID Token JWT string. Returns [VerifiedFirebaseUser] on success
   /// or `null` (fail-closed) on any malformed, expired, wrong-project, or forged token.
   Future<VerifiedFirebaseUser?> verifyIdToken(String rawToken) async {
+    return (await verifyIdTokenDetailed(rawToken)).user;
+  }
+
+  /// Verifies a raw Firebase ID Token JWT string and returns a structured, non-sensitive
+  /// [FirebaseTokenVerificationResult] with a diagnostic [FirebaseTokenVerificationResult.failureCode]
+  /// on failure (never exposing the token itself).
+  Future<FirebaseTokenVerificationResult> verifyIdTokenDetailed(String rawToken) async {
+    if (projectId.trim().isEmpty) {
+      return const FirebaseTokenVerificationResult.failed('missing_project_id');
+    }
     final token = rawToken.trim();
-    if (projectId.trim().isEmpty || token.isEmpty || token.length > 8192) {
-      return null;
+    if (token.isEmpty) {
+      return const FirebaseTokenVerificationResult.failed('missing_token');
+    }
+    if (token.length > 8192) {
+      return const FirebaseTokenVerificationResult.failed('token_too_large');
     }
 
     final parts = token.split('.');
-    if (parts.length != 3) return null;
+    if (parts.length != 3) {
+      return const FirebaseTokenVerificationResult.failed('malformed_jwt');
+    }
 
     final header = _decodeJsonSegment(parts[0]);
     final payload = _decodeJsonSegment(parts[1]);
     final signatureBytes = _decodeBase64Url(parts[2]);
     if (header == null || payload == null || signatureBytes == null || signatureBytes.isEmpty) {
-      return null;
+      return const FirebaseTokenVerificationResult.failed('malformed_jwt');
     }
 
     final alg = header['alg'];
     final kid = header['kid'];
-    if (alg != 'RS256' || kid is! String || kid.trim().isEmpty) {
-      return null;
+    if (alg != 'RS256') {
+      return const FirebaseTokenVerificationResult.failed('unsupported_alg');
+    }
+    if (kid is! String || kid.trim().isEmpty) {
+      return const FirebaseTokenVerificationResult.failed('missing_kid');
     }
 
     // Validate claims before signature check or key fetch to reject garbage fast.
@@ -100,15 +130,29 @@ class FirebaseIdTokenVerifier {
     final iss = payload['iss'];
     final sub = payload['sub'];
 
-    if (exp == null || exp <= nowSec) return null;
-    if (iat == null || iat > nowSec + 60) return null;
-    if (authTime != null && authTime > nowSec + 60) return null;
-    if (aud != projectId) return null;
-    if (iss != 'https://securetoken.google.com/$projectId') return null;
-    if (sub is! String || sub.isEmpty || sub.length > 128) return null;
+    if (exp == null || exp + 30 <= nowSec) {
+      return const FirebaseTokenVerificationResult.failed('token_expired');
+    }
+    if (iat == null || iat > nowSec + 300) {
+      return const FirebaseTokenVerificationResult.failed('iat_in_future');
+    }
+    if (authTime != null && authTime > nowSec + 300) {
+      return const FirebaseTokenVerificationResult.failed('auth_time_in_future');
+    }
+    if (aud != projectId) {
+      return const FirebaseTokenVerificationResult.failed('project_mismatch');
+    }
+    if (iss != 'https://securetoken.google.com/$projectId') {
+      return const FirebaseTokenVerificationResult.failed('issuer_mismatch');
+    }
+    if (sub is! String || sub.isEmpty || sub.length > 128) {
+      return const FirebaseTokenVerificationResult.failed('invalid_subject');
+    }
 
     final publicKey = await _resolvePublicKey(kid);
-    if (publicKey == null) return null;
+    if (publicKey == null) {
+      return const FirebaseTokenVerificationResult.failed('unknown_kid');
+    }
 
     final signingInput = utf8.encode('${parts[0]}.${parts[1]}');
     final verified = verifyRs256Signature(
@@ -116,14 +160,18 @@ class FirebaseIdTokenVerifier {
       messageBytes: Uint8List.fromList(signingInput),
       signatureBytes: signatureBytes,
     );
-    if (!verified) return null;
+    if (!verified) {
+      return const FirebaseTokenVerificationResult.failed('signature_invalid');
+    }
 
     final email = payload['email'] is String ? (payload['email'] as String).trim() : '';
     final emailVerified = payload['email_verified'] == true;
-    return VerifiedFirebaseUser(
-      uid: sub,
-      email: email,
-      emailVerified: emailVerified,
+    return FirebaseTokenVerificationResult.ok(
+      VerifiedFirebaseUser(
+        uid: sub,
+        email: email,
+        emailVerified: emailVerified,
+      ),
     );
   }
 

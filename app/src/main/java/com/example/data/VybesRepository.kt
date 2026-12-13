@@ -312,11 +312,11 @@ class VybesRepository(
         return try {
             val existingProfile = profileRef.get().await()
             if (!existingProfile.exists()) {
-                val baseHandle = (username ?: user.email?.substringBefore("@") ?: "vibe_${uid.take(6)}")
+                val rawHandle = (username ?: user.email?.substringBefore("@") ?: "vibe_${uid.take(6)}")
                     .lowercase()
                     .replace(Regex("[^a-z0-9_]"), "")
                     .take(24)
-                    .ifBlank { "vibe_${uid.take(6)}" }
+                val baseHandle = if (rawHandle.length >= 2) rawHandle else "vibe_${uid.take(6)}"
                 val cleanDisplay = (displayName ?: user.displayName ?: "Vybes Creator").trim().take(60).ifBlank { "Vybes Creator" }
                 val profilePayload = mapOf(
                     "userId" to uid,
@@ -324,7 +324,7 @@ class VybesRepository(
                     "displayName" to cleanDisplay,
                     "bio" to bio.trim().take(250),
                     "website" to "",
-                    "avatarUrl" to (avatarUrl ?: user.photoUrl?.toString().orEmpty()),
+                    "avatarUrl" to (avatarUrl ?: user.photoUrl?.toString().orEmpty()).take(120000),
                     "coverUrl" to MediaUtils.PRESET_MUSIC_BANNER,
                     "verified" to false,
                     "accountPrivate" to false,

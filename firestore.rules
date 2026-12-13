@@ -670,7 +670,7 @@ service cloud.firestore {
     // --- 2. PUBLIC PROFILES (NO PII) ---
     match /profiles/{userId} {
       allow get: if isSignedIn() && isValidId(userId) &&
-        (existing().suspended == false || request.auth.uid == userId || isAdmin());
+        (request.auth.uid == userId || isAdmin() || (resource != null && existing().suspended == false));
       allow list: if isSignedIn() &&
         (existing().suspended == false || existing().userId == request.auth.uid || isAdmin());
 

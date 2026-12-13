@@ -59,6 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
@@ -84,7 +85,8 @@ enum class CreateMode(val label: String) {
 fun CreateContentScreen(
     viewModel: VybesMainViewModel,
     initialMode: CreateMode = CreateMode.POST,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onOpenAdminMusicUpload: ((bulkMode: Boolean) -> Unit)? = null
 ) {
     BackHandler(onBack = onClose)
 
@@ -388,6 +390,60 @@ fun CreateContentScreen(
                             color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.padding(12.dp)
                         )
+                    }
+                }
+
+                if (isAdmin && mode == CreateMode.MUSIC && onOpenAdminMusicUpload != null) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, ElectricGreen.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_admin_upload_songs_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Admin: Upload Songs to VYBES Music",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Upload 1 song or bulk import 500+ songs from a folder, CSV, JSON, or direct links to stream worldwide.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = { onOpenAdminMusicUpload(true) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ElectricGreen,
+                                        contentColor = Color.Black
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("create_open_bulk_upload_btn")
+                                ) {
+                                    Text("Bulk Upload (500+)", fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { onOpenAdminMusicUpload(false) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("create_open_single_upload_btn")
+                                ) {
+                                    Text("Single Song", maxLines = 1)
+                                }
+                            }
+                        }
                     }
                 }
 

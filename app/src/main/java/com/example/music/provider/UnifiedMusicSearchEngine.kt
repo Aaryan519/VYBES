@@ -41,7 +41,7 @@ data class UnifiedSearchSnapshot(
  */
 class UnifiedMusicSearchEngine(
     val providers: List<MusicProviderAdapter>,
-    private val providerTimeoutMs: Long = 5_500L
+    private val providerTimeoutMs: Long = 8_000L
 ) {
     private val streamCache = ConcurrentHashMap<String, CachedStreamEntry>()
 
@@ -301,6 +301,7 @@ class UnifiedMusicSearchEngine(
             }
 
             val qLower = queryHint.trim().lowercase(Locale.US)
+            val qTokens = tokenizeForRelevance(qLower)
             return grouped.values.map { duplicates ->
                 val sorted = duplicates.sortedByDescending { rankPlaybackCandidate(it) }
                 val primary = sorted.first()
@@ -325,13 +326,45 @@ class UnifiedMusicSearchEngine(
                 if (qLower.isNotBlank()) {
                     val t = result.track.title.lowercase(Locale.US)
                     val a = result.track.artistName.lowercase(Locale.US)
-                    if (t == qLower || a == qLower) score += 200
-                    else if (t.startsWith(qLower) || a.startsWith(qLower)) score += 120
-                    else if (t.contains(qLower) || a.contains(qLower)) score += 60
+                    val combined = "$t $a"
+                    score += when {
+                        t == qLower || a == qLower -> 320
+                        t.startsWith(qLower) || a.startsWith(qLower) -> 220
+                        t.contains(qLower) || a.contains(qLower) -> 160
+                        else -> 0
+                    }
+                    if (qTokens.isNotEmpty()) {
+                        val candidateTokens = tokenizeForRelevance(combined)
+                        val matchedCount = qTokens.count { qt ->
+                            candidateTokens.any { ct ->
+                                ct == qt || ct.startsWith(qt) || qt.startsWith(ct) ||
+                                    (qt.length >= 4 && ct.length >= 4 && phoneticSkeleton(ct) == phoneticSkeleton(qt))
+                            }
+                        }
+                        if (matchedCount == qTokens.size) {
+                            score += 180
+                        } else if (matchedCount > 0) {
+                            score += (matchedCount * 90) / qTokens.size
+                        }
+                    }
                 }
                 score
             }
         }
+
+        private fun tokenizeForRelevance(raw: String): List<String> =
+            raw.lowercase(Locale.US)
+                .replace(Regex("[^a-z0-9\\s]"), " ")
+                .split(Regex("\\s+"))
+                .filter { it.length >= 2 }
+                .distinct()
+
+        /** Collapses repeated vowels/consonants so Indian/transliterated spellings like "akhiya"/"akhiyaan" and "gulab"/"gulaab" match. */
+        private fun phoneticSkeleton(token: String): String =
+            token.replace(Regex("(.)\\1+"), "$1")
+                .replace("aa", "a")
+                .replace("ee", "i")
+                .replace("oo", "u")
 
         private fun rankPlaybackCandidate(item: ProviderTrackResult): Int {
             var score = when {

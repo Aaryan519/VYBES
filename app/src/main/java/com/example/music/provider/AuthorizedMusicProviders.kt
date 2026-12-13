@@ -118,6 +118,11 @@ class OwnerCatalogProvider(
                 !track.id.startsWith("jam_track_") &&
                 !track.id.startsWith("yt_track_") &&
                 !track.id.startsWith("js_track_") &&
+                !track.id.startsWith("sp_track_") &&
+                !track.id.startsWith("it_track_") &&
+                !track.id.startsWith("dz_track_") &&
+                !track.id.startsWith("ftu_track_") &&
+                !track.id.startsWith("gn_track_") &&
                 !track.isPreviewOnly() &&
                 track.primaryStreamUrl().isNotBlank())
 
@@ -141,23 +146,37 @@ class OwnerCatalogProvider(
 
     override suspend fun search(query: String, limit: Int): ProviderSearchBatch {
         val q = query.trim().lowercase(Locale.US)
+        val tokens = q.split(Regex("\\s+")).filter { it.length >= 2 }
         val tracks = allCatalogTracks().filter { t ->
-            q.isBlank() ||
-                t.title.lowercase(Locale.US).contains(q) ||
-                t.artistName.lowercase(Locale.US).contains(q) ||
-                t.albumTitle.lowercase(Locale.US).contains(q) ||
-                t.genre.lowercase(Locale.US).contains(q) ||
-                t.mood.lowercase(Locale.US).contains(q)
+            if (q.isBlank()) return@filter true
+            val haystack = listOf(
+                t.title, t.artistName, t.albumTitle, t.genre, t.mood, t.language, t.region, t.country
+            ).joinToString(" ").lowercase(Locale.US)
+            haystack.contains(q) || (tokens.isNotEmpty() && tokens.all { tok ->
+                tok in setOf("songs", "song", "music", "hits", "top") || haystack.contains(tok)
+            })
         }.take(limit).map { toProviderResult(it) }
 
         val artists = (cloudArtistsProvider() + VybesOriginalsCatalog.artists)
             .distinctBy { it.id }
-            .filter { q.isBlank() || it.name.lowercase(Locale.US).contains(q) || it.genre.lowercase(Locale.US).contains(q) }
+            .filter { a ->
+                q.isBlank() ||
+                    a.name.lowercase(Locale.US).contains(q) ||
+                    a.genre.lowercase(Locale.US).contains(q) ||
+                    a.country.lowercase(Locale.US).contains(q) ||
+                    a.languages.any { it.lowercase(Locale.US).contains(q) }
+            }
             .take(limit)
 
         val albums = (cloudAlbumsProvider() + VybesOriginalsCatalog.albums)
             .distinctBy { it.id }
-            .filter { q.isBlank() || it.title.lowercase(Locale.US).contains(q) || it.artistName.lowercase(Locale.US).contains(q) }
+            .filter {
+                q.isBlank() ||
+                    it.title.lowercase(Locale.US).contains(q) ||
+                    it.artistName.lowercase(Locale.US).contains(q) ||
+                    it.language.lowercase(Locale.US).contains(q) ||
+                    it.genre.lowercase(Locale.US).contains(q)
+            }
             .take(limit)
 
         return ProviderSearchBatch(
@@ -341,9 +360,18 @@ class AudiusMusicProvider(
 
     override suspend fun fetchDiscoveryTracks(limit: Int): List<ProviderTrackResult> {
         if (!rateLimiter.tryAcquire("${providerId}_trending")) return emptyList()
-        val resp = fetchFromHealthyNode("/v1/tracks/trending?app_name=VYBES_MUSIC&limit=${limit.coerceIn(1, 30)}")
-            ?: return emptyList()
-        return parseTracksJson(resp, activeNode).map { wrapTrack(it) }
+        val half = (limit / 2).coerceIn(4, 15)
+        val globalResp = fetchFromHealthyNode("/v1/tracks/trending?app_name=VYBES_MUSIC&limit=$half")
+        val indianResp = fetchFromHealthyNode("/v1/tracks/search?query=bollywood%20punjabi%20indian&app_name=VYBES_MUSIC&limit=$half")
+        val globalTracks = if (globalResp != null) parseTracksJson(globalResp, activeNode) else emptyList()
+        val indianTracks = if (indianResp != null) {
+            parseTracksJson(indianResp, activeNode).map { t ->
+                t.copy(country = "India", region = "India", language = if (t.language == "English") "Hindi" else t.language)
+            }
+        } else emptyList()
+        return UnifiedMusicSearchEngine.interleaveDistinctTracks(
+            listOf(indianTracks.map { wrapTrack(it) }, globalTracks.map { wrapTrack(it) })
+        ).take(limit.coerceIn(1, 30))
     }
 
     override suspend fun fetchArtistTracks(artistId: String, artistName: String, limit: Int): List<ProviderTrackResult> {
@@ -553,12 +581,22 @@ class InternetArchiveMusicProvider(
 
     override suspend fun fetchDiscoveryTracks(limit: Int): List<ProviderTrackResult> {
         if (!rateLimiter.tryAcquire("${providerId}_discover")) return emptyList()
-        val expr = "mediatype:audio AND collection:netlabels"
-        val encoded = runCatching { URLEncoder.encode(expr, "UTF-8") }.getOrDefault("mediatype:audio")
-        val url = "https://archive.org/advancedsearch.php?q=$encoded&fl[]=identifier,title,creator,downloads,licenseurl,date&sort[]=downloads+desc&rows=${limit.coerceIn(1, 12)}&output=json"
-        val resp = SafeProviderHttp.getJson(url) ?: return emptyList()
-        if (resp.first !in 200..299) return emptyList()
-        return parseSearchDocs(resp.second).map { wrap(it) }
+        val half = (limit / 2).coerceIn(3, 8)
+        val indiaExpr = "mediatype:audio AND (collection:opensource_audio OR collection:netlabels) AND (indian OR hindi OR carnatic OR hindustani OR sitar OR punjabi OR tamil)"
+        val globalExpr = "mediatype:audio AND collection:netlabels"
+        val indiaEnc = runCatching { URLEncoder.encode(indiaExpr, "UTF-8") }.getOrDefault("indian")
+        val globalEnc = runCatching { URLEncoder.encode(globalExpr, "UTF-8") }.getOrDefault("mediatype:audio")
+        val indiaResp = SafeProviderHttp.getJson("https://archive.org/advancedsearch.php?q=$indiaEnc&fl[]=identifier,title,creator,downloads,licenseurl,date&sort[]=downloads+desc&rows=$half&output=json")
+        val globalResp = SafeProviderHttp.getJson("https://archive.org/advancedsearch.php?q=$globalEnc&fl[]=identifier,title,creator,downloads,licenseurl,date&sort[]=downloads+desc&rows=$half&output=json")
+        val indiaTracks = if (indiaResp != null && indiaResp.first in 200..299) {
+            parseSearchDocs(indiaResp.second).map { it.copy(country = "India", region = "India", genre = "Indian Classical & Folk") }
+        } else emptyList()
+        val globalTracks = if (globalResp != null && globalResp.first in 200..299) {
+            parseSearchDocs(globalResp.second)
+        } else emptyList()
+        return UnifiedMusicSearchEngine.interleaveDistinctTracks(
+            listOf(indiaTracks.map { wrap(it) }, globalTracks.map { wrap(it) })
+        ).take(limit.coerceIn(1, 16))
     }
 
     override suspend fun resolveStream(
@@ -854,134 +892,31 @@ class JamendoMusicProvider(
 }
 
 /**
- * 5. Official YouTube Data API v3 Provider (Official Player Handoff Only).
- * Strictly honors YouTube Terms of Service: never scrapes streams or uses Piped/Invidious.
- * Reports OFFICIAL_YOUTUBE_HANDOFF so tracks open in the official YouTube app/embed.
+ * Safe validation helper for official YouTube watch/search handoff URLs.
+ * VYBES never scrapes raw audio streams or uses unauthorized YouTube extraction APIs.
  */
-class OfficialYouTubeProvider(
-    private val apiKeyProvider: () -> String = { readOptionalMusicSecret("YOUTUBE_API_KEY") },
-    private val rateLimiter: SlidingWindowRateLimiter = SlidingWindowRateLimiter()
-) : MusicProviderAdapter {
+object YouTubeHandoffGuard {
+    private val VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_\\-]{11}$")
 
-    override val providerId: String = "YOUTUBE_OFFICIAL_API"
-    override val displayName: String = "YouTube Official Data API v3"
-    override val deliversFullLength: Boolean = true
-    override val downloadPermitted: Boolean = false
-    override val requiresCredentials: Boolean = true
-    override val licensingNotes: String =
-        "Official YouTube Data API v3 search with official YouTube Player handoff. Raw audio extraction & scraping are strictly disabled."
+    fun isValidVideoId(videoId: String): Boolean = VIDEO_ID_REGEX.matches(videoId.trim())
 
-    override fun isConfigured(): Boolean = apiKeyProvider().trim().isNotBlank()
-
-    override fun supportsTrack(track: VybesTrack): Boolean =
-        track.id.startsWith("yt_track_") || track.audioProvider == providerId
-
-    override suspend fun checkHealth(): ProviderDescriptor {
-        val key = apiKeyProvider().trim()
-        if (key.isBlank()) {
-            return ProviderDescriptor(
-                providerId = providerId,
-                displayName = displayName,
-                availability = ProviderAvailability.NOT_CONFIGURED,
-                playbackMethod = PlaybackMethod.OFFICIAL_YOUTUBE_HANDOFF,
-                deliversFullLength = true,
-                downloadPermitted = false,
-                requiresCredentials = true,
-                licensingNotes = licensingNotes,
-                statusDetail = "Not configured — add YOUTUBE_API_KEY in AI Studio Secrets for official YouTube search & handoff."
-            )
-        }
-        return ProviderDescriptor(
-            providerId = providerId,
-            displayName = displayName,
-            availability = ProviderAvailability.CONFIGURED,
-            playbackMethod = PlaybackMethod.OFFICIAL_YOUTUBE_HANDOFF,
-            deliversFullLength = true,
-            downloadPermitted = false,
-            requiresCredentials = true,
-            licensingNotes = licensingNotes,
-            statusDetail = "Configured — Official YouTube Player handoff ready."
-        )
+    fun buildOfficialSearchUrl(title: String, artistName: String): String {
+        val searchTerm = listOf(title.trim(), artistName.trim())
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        if (searchTerm.isBlank()) return ""
+        val encoded = runCatching { URLEncoder.encode("$searchTerm official audio", "UTF-8") }
+            .getOrDefault(searchTerm.replace(" ", "+"))
+        return "https://www.youtube.com/results?search_query=$encoded"
     }
 
-    override suspend fun search(query: String, limit: Int): ProviderSearchBatch {
-        val key = apiKeyProvider().trim()
-        if (key.isBlank() || query.isBlank() || !rateLimiter.tryAcquire("${providerId}_search")) {
-            return ProviderSearchBatch(providerId, displayName)
-        }
-        val qEnc = runCatching { URLEncoder.encode(query.trim(), "UTF-8") }.getOrDefault(query.trim())
-        val keyEnc = runCatching { URLEncoder.encode(key, "UTF-8") }.getOrDefault(key)
-        val url = "https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&maxResults=${limit.coerceIn(1, 15)}&q=$qEnc&key=$keyEnc"
-        val resp = SafeProviderHttp.getJson(url) ?: return ProviderSearchBatch(providerId, displayName)
-        if (resp.first !in 200..299) return ProviderSearchBatch(providerId, displayName)
-        val root = runCatching { JSONObject(resp.second) }.getOrNull() ?: return ProviderSearchBatch(providerId, displayName)
-        val items = root.optJSONArray("items") ?: return ProviderSearchBatch(providerId, displayName)
-        val songs = mutableListOf<ProviderTrackResult>()
-        for (i in 0 until items.length()) {
-            val item = items.optJSONObject(i) ?: continue
-            val vid = item.optJSONObject("id")?.optString("videoId")?.trim().orEmpty()
-            val snippet = item.optJSONObject("snippet") ?: continue
-            val title = snippet.optString("title").trim()
-            val channel = snippet.optString("channelTitle").trim().ifBlank { "YouTube Artist" }
-            if (vid.isBlank() || title.isBlank()) continue
-            val thumb = snippet.optJSONObject("thumbnails")?.optJSONObject("high")?.optString("url").orEmpty()
-            val watchUrl = "https://www.youtube.com/watch?v=$vid"
-            val track = VybesTrack(
-                id = "yt_track_$vid",
-                title = title,
-                artistName = channel,
-                artworkUrl = MediaUtils.normalizeHttpsUrl(thumb),
-                audioUrl = watchUrl,
-                audioProvider = providerId,
-                streamType = VybesTrack.STREAM_TYPE_METADATA_ONLY,
-                licenseType = "YOUTUBE_OFFICIAL",
-                copyrightOwner = channel,
-                attributionText = "Opens in Official YouTube Player",
-                rightsVerified = true,
-                streamingAllowed = false,
-                downloadAllowed = false,
-                status = "APPROVED"
-            )
-            songs.add(
-                ProviderTrackResult(
-                    sourceId = vid,
-                    providerId = providerId,
-                    providerName = displayName,
-                    track = track,
-                    playbackMethod = PlaybackMethod.OFFICIAL_YOUTUBE_HANDOFF,
-                    playable = true,
-                    usageRestrictions = "Plays via Official YouTube App / Player only (no raw audio extraction)."
-                )
-            )
-        }
-        return ProviderSearchBatch(providerId, displayName, songs = songs)
-    }
-
-    override suspend fun fetchDiscoveryTracks(limit: Int): List<ProviderTrackResult> = emptyList()
-
-    override suspend fun resolveStream(
-        track: VybesTrack,
-        preferredQuality: String,
-        territoryIso: String
-    ): StreamResolution? {
-        if (!supportsTrack(track)) return null
-        val vid = track.id.removePrefix("yt_track_").trim()
-        val valid = isValidVideoId(vid)
-        val watchUrl = if (valid) "https://www.youtube.com/watch?v=$vid" else ""
-        return StreamResolution(
-            trackId = track.id,
-            providerId = providerId,
-            providerName = displayName,
-            playbackMethod = if (valid) PlaybackMethod.OFFICIAL_YOUTUBE_HANDOFF else PlaybackMethod.UNAVAILABLE,
-            primaryUrl = watchUrl,
-            playable = valid,
-            notice = if (valid) "Opens in Official YouTube Player — raw stream extraction is disabled." else "Invalid YouTube video ID."
-        )
-    }
-
-    companion object {
-        private val VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_\\-]{11}$")
-        fun isValidVideoId(videoId: String): Boolean = VIDEO_ID_REGEX.matches(videoId.trim())
-    }
+    internal fun decodeBasicHtmlEntities(raw: String): String = raw
+        .replace("&amp;", "&")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
 }
+
 
